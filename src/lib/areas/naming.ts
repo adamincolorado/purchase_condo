@@ -144,7 +144,7 @@ export function postalCityArea(city: string, state: string, county: string | nul
     key: `${st.toLowerCase()}|${slugify(cityName) || "unknown"}-postal`,
     name: `${cityName || "Unknown city"}, ${st} (postal city)`,
     kind: "postal_city",
-    county,
+    county: countyDisplayName(county?.trim() || null, county?.trim() || null),
     state: st,
     source: "listing",
   };

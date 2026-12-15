@@ -166,7 +166,7 @@ describe("buildFactSheet: full listing", () => {
     expect(sheet).toContain("Nearest interstate or freeway: Shoreway (I 90), 2,100 ft away");
     expect(sheet).toContain("Nearest expressway: none within 3,300 ft");
     expect(sheet).toContain("Nearest rail line: Norfolk Southern (main line), 3,000 ft away");
-    expect(sheet).toContain("Municipality: Painesville (city), Lake, OH");
+    expect(sheet).toMatch(/Municipality: Painesville \(city\), Lake( County)?, OH/);
     expect(sheet).toContain("safety score 70 out of 100");
     expect(sheet).toContain("violent crime 180 per 100,000 residents (0.50x the US rate)");
     expect(sheet).toContain("Crime concerns: Car break-ins");

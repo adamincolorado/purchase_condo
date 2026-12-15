@@ -27,5 +27,13 @@ export default defineConfig({
         url: "http://localhost:3100",
         reuseExistingServer: true,
         timeout: 120_000,
+        // Demo mode whatever .env.local holds: no paid calls, no password page, a throwaway cache.
+        env: {
+          LISTINGS_PROVIDER: "sample",
+          RAPIDAPI_KEY: "",
+          ANTHROPIC_API_KEY: "",
+          APP_PASSWORD: "",
+          STORE_DIR: ".data/e2e-cache",
+        },
       },
 });

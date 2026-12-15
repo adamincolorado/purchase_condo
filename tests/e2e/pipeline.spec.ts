@@ -1,5 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
+import { FIXTURE_STATUS_DEMO, FIXTURE_STATUS_LIVE } from "../../src/fixtures";
+import type { AppStatus } from "../../src/lib/types";
 import { mockApi, type MockOptions } from "./mock-api";
+
+/** A real listings source with an AI key, keeping the demo fixture's limits and no password. */
+const LIVE_STATUS: AppStatus = { ...FIXTURE_STATUS_LIVE, limits: FIXTURE_STATUS_DEMO.limits, auth: { enabled: false } };
 
 const FAST: MockOptions["delays"] = { safety: 60, analyze: 40, geo: 20, areas: 20, search: 20 };
 
@@ -25,7 +30,17 @@ test("demo banner and status are shown", async ({ page }: { page: Page }) => {
   await expect(page.getByText("Demo mode:")).toBeVisible();
   await expect(page.getByText("sample listings and invented safety scores, nothing here is real")).toBeVisible();
   await expect(page.getByLabel("System status")).toContainText("Sample data");
+  // Demo listings are scored by fixed rules, so the header must not suggest a model is in use.
+  await expect(page.getByLabel("System status")).toContainText("Not used in demo");
+  await expect(page.getByTestId("cost-hint")).toHaveCount(0);
+});
+
+test("a real source shows the model in use and no demo banner", async ({ page }: { page: Page }) => {
+  await mockApi(page, { status: LIVE_STATUS });
+  await page.goto("/");
+  await expect(page.getByLabel("System status")).toContainText("Realtor listings");
   await expect(page.getByLabel("System status")).toContainText("fixture-model");
+  await expect(page.getByText("Demo mode:")).toHaveCount(0);
 });
 
 test("full run reaches ranked results with the funnel counts", async ({ page }: { page: Page }) => {
@@ -134,7 +149,7 @@ test("missing AI key stops the queue and explains the setup", async ({ page }: {
     ["1", "3", "4", "8", "9", "11", "12", "13"].map((n) => [`sample:fx-${n}`, [{ status: 400, code: "not_configured" as const, message: "No analysis key is configured." }]]),
   );
   const api = await run(page, { analyzeErrors: notConfigured });
-  await expect(page.getByRole("alert").filter({ hasText: "AI analysis is not set up" })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "AI analysis is unavailable right now" })).toBeVisible();
   await settle(page);
   // Concurrency is 2, so at most two calls were in flight when the first one failed.
   expect(api.analyzeRequests.length).toBeLessThanOrEqual(2);
@@ -289,7 +304,7 @@ test("an invalid signature is not retried and asks the user to search again", as
 });
 
 test("cost estimate before a run and a running total after", async ({ page }: { page: Page }) => {
-  await mockApi(page, { delays: FAST });
+  await mockApi(page, { delays: FAST, status: LIVE_STATUS });
   await page.goto("/");
   await expect(page.getByTestId("cost-hint")).toContainText("Estimate");
   await page.getByRole("button", { name: "Search", exact: true }).click();

@@ -107,7 +107,7 @@ export function makeAreaRef(overrides: Partial<AreaRef> = {}): AreaRef {
     key: "oh|lake|painesville-city",
     name: "Painesville (city)",
     kind: "city",
-    county: "Lake",
+    county: "Lake County",
     state: "OH",
     source: "census",
     ...overrides,

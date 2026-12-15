@@ -47,7 +47,7 @@ export function AreasTable({
                 <th scope="col" className="px-2 py-2 font-semibold">Data</th>
                 <th scope="col" className="px-2 py-2 text-right font-semibold">Listings</th>
                 <th scope="col" className="px-2 py-2 font-semibold">Research</th>
-                <th scope="col" className="sticky right-0 bg-paper-deep px-3 py-2 font-semibold">Decision</th>
+                <th scope="col" className="bg-paper-deep px-3 py-2 font-semibold md:sticky md:right-0">Decision</th>
               </tr>
             </thead>
             <tbody>
@@ -110,7 +110,7 @@ function AreaTableRow({
             <span>
               <span className="block font-semibold group-hover:underline">{area.name}</span>
               <span className="block text-xs text-muted">
-                {area.county ? `${area.county} County, ` : ""}
+                {area.county ? `${area.county}, ` : ""}
                 {area.state}
               </span>
             </span>
@@ -154,7 +154,7 @@ function AreaTableRow({
         <td className="px-2 py-2.5">
           <ResearchState row={row} onRetry={() => actions.retrySafety(row.key)} />
         </td>
-        <td className={`sticky right-0 px-3 py-2.5 ${row.blocked ? "bg-[#f8ebe6]" : "bg-surface"}`}>
+        <td className={`px-3 py-2.5 md:sticky md:right-0 ${row.blocked ? "bg-[#f8ebe6]" : "bg-surface"}`}>
           <OverrideControl areaKey={row.key} areaName={area.name} value={row.override} onChange={(v) => actions.setOverride(row.key, v)} />
         </td>
       </tr>

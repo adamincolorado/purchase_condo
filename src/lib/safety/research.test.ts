@@ -1,0 +1,606 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BetaMessage, BetaStreamParams } from "../ai/client";
+import { ApiError } from "../api/server";
+import { clearAppEnv, makeAreaRef, makeMessage, scriptedRunner, textMessage } from "../testing/factories";
+import {
+  buildAssessment,
+  collectRankedSources,
+  collectSources,
+  describeJurisdiction,
+  researchAreaSafety,
+  urlsInText,
+  type SafetyExtraction,
+} from "./research";
+
+const NOW = new Date("2026-03-10T12:00:00.000Z");
+const area = makeAreaRef();
+
+function extraction(overrides: Partial<SafetyExtraction> = {}): SafetyExtraction {
+  return {
+    figuresAreForThisJurisdiction: true,
+    figuresAreModeledEstimates: false,
+    violentCrimePer100k: 180,
+    propertyCrimePer100k: 880,
+    violentCrimeCount: null,
+    propertyCrimeCount: null,
+    population: 20_000,
+    dataYear: 2024,
+    summary: "  Reported crime is about half the national rate.  ",
+    concerns: ["Some car break-ins"],
+    positives: ["Low violent crime"],
+    hotspots: [],
+    confidence: "high",
+    sourceNumbers: [],
+    ...overrides,
+  };
+}
+
+const src = (n: number) => ({ title: `Source ${n}`, url: `https://example.com/${n}` });
+
+const searchResult = (url: string, title?: string) => ({ type: "web_search_result", url, title, encrypted_content: "x", page_age: null });
+const searchToolResult = (...results: unknown[]) => ({ type: "web_search_tool_result", tool_use_id: "t1", content: results });
+const fetchToolResult = (url: string, title?: string) => ({
+  type: "web_fetch_tool_result",
+  tool_use_id: "t2",
+  content: { type: "web_fetch_result", url, content: { type: "document", title, source: { type: "text", data: "..." } }, retrieved_at: null },
+});
+const citedText = (text: string, ...urls: string[]) => ({
+  type: "text",
+  text,
+  citations: urls.map((url) => ({ type: "web_search_result_location", url, title: `Cited ${url}`, cited_text: "x", encrypted_index: "i" })),
+});
+const toolUse = (id = "t1") => ({ type: "server_tool_use", id, name: "web_search", input: { query: "q" } });
+
+beforeEach(() => {
+  clearAppEnv();
+  vi.spyOn(console, "info").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+// ---------------------------------------------------------------------------
+
+describe("describeJurisdiction", () => {
+  it("names the area, county and state, and the kind of government", () => {
+    const text = describeJurisdiction(makeAreaRef({ name: "Concord Township", kind: "township", county: "Lake", state: "OH" }));
+    expect(text).toContain("Concord Township, Lake, OH");
+    expect(text).toMatch(/civil township/);
+  });
+
+  it("omits the county when unknown and adds a postal-city note for listing-sourced areas", () => {
+    const text = describeJurisdiction(makeAreaRef({ county: null, source: "listing", kind: "postal_city" }));
+    expect(text).not.toMatch(/null|undefined/);
+    expect(text).toMatch(/postal city/i);
+    expect(text).toMatch(/assumed/);
+  });
+
+  it("has no postal-city note for census areas", () => {
+    expect(describeJurisdiction(makeAreaRef())).not.toMatch(/assumed/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("collectRankedSources / collectSources", () => {
+  it("ranks cited pages, then fetched pages, then plain search hits", () => {
+    const ranked = collectRankedSources([
+      searchToolResult(searchResult("https://hit.example/a", "Hit A"), searchResult("https://both.example/b", "B")),
+      fetchToolResult("https://fetched.example/f", "Fetched"),
+      citedText("memo", "https://cited.example/c"),
+    ]);
+    expect(ranked.map((entry) => entry.source.url)).toEqual([
+      "https://cited.example/c",
+      "https://fetched.example/f",
+      "https://hit.example/a",
+      "https://both.example/b",
+    ]);
+    expect(ranked.map((entry) => entry.rank)).toEqual([0, 1, 2, 2]);
+  });
+
+  it("upgrades a search hit that was later fetched or cited, keeping one entry per URL", () => {
+    const ranked = collectRankedSources([
+      searchToolResult(searchResult("https://x.example/p", "P")),
+      fetchToolResult("https://x.example/p", "P fetched"),
+      citedText("memo", "https://x.example/p"),
+    ]);
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0].rank).toBe(0);
+  });
+
+  it("keeps first-seen order inside a rank", () => {
+    const ranked = collectRankedSources([searchToolResult(searchResult("https://z.example/1"), searchResult("https://a.example/2"))]);
+    expect(ranked.map((entry) => entry.source.url)).toEqual(["https://z.example/1", "https://a.example/2"]);
+  });
+
+  it("uses the page title, falling back to the host without www", () => {
+    const [titled, untitled] = collectRankedSources([
+      searchToolResult(searchResult("https://www.fbi.gov/a", "  FBI Data  "), searchResult("https://www.example.org/b", "   ")),
+    ]).map((entry) => entry.source);
+    expect(titled.title).toBe("FBI Data");
+    expect(untitled.title).toBe("example.org");
+  });
+
+  it("replaces a host-only title when a later sighting has a real title", () => {
+    const [entry] = collectRankedSources([
+      searchToolResult(searchResult("https://www.example.org/b")),
+      fetchToolResult("https://www.example.org/b", "Real title"),
+    ]);
+    expect(entry.source.title).toBe("Real title");
+  });
+
+  it("ignores non-http URLs and malformed entries", () => {
+    const ranked = collectRankedSources([
+      searchToolResult(
+        searchResult("javascript:alert(1)", "bad"),
+        searchResult("ftp://example.com/x", "ftp"),
+        searchResult("not a url", "junk"),
+        { type: "web_search_result", title: "no url" },
+        null,
+        "string",
+      ),
+      { type: "web_search_tool_result", tool_use_id: "t", content: { type: "web_search_tool_result_error", error_code: "unavailable" } },
+    ]);
+    expect(ranked).toEqual([]);
+  });
+
+  it("does not pick up URLs from the model's own text or tool inputs", () => {
+    expect(
+      collectRankedSources([
+        { type: "text", text: "See https://typed.example/page" },
+        { type: "server_tool_use", id: "1", name: "web_fetch", input: { url: "https://typed.example/input" } },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("collectSources drops plain search hits when any page was cited or fetched", () => {
+    const message = makeMessage([searchToolResult(searchResult("https://hit.example/a")), fetchToolResult("https://f.example/f", "F")]);
+    expect(collectSources([message]).map((s) => s.url)).toEqual(["https://f.example/f"]);
+  });
+
+  it("collectSources keeps search hits when nothing was opened or cited", () => {
+    const message = makeMessage([searchToolResult(searchResult("https://hit.example/a"), searchResult("https://hit.example/b"))]);
+    expect(collectSources([message]).map((s) => s.url)).toEqual(["https://hit.example/a", "https://hit.example/b"]);
+  });
+
+  it("collectSources reads every message and caps the list at 20", () => {
+    const hits = Array.from({ length: 30 }, (_, i) => searchResult(`https://h.example/${i}`));
+    const out = collectSources([makeMessage([searchToolResult(...hits.slice(0, 15))]), makeMessage([searchToolResult(...hits.slice(15))])]);
+    expect(out).toHaveLength(20);
+    expect(out[0].url).toBe("https://h.example/0");
+  });
+});
+
+describe("urlsInText", () => {
+  it("finds URLs, strips trailing punctuation and de-duplicates", () => {
+    const urls = urlsInText("See https://a.example/x, and (https://b.example/y). Again https://a.example/x.");
+    expect(urls.map((u) => u.url)).toEqual(["https://a.example/x", "https://b.example/y"]);
+    expect(urls[0].title).toBe("a.example");
+  });
+
+  it("returns nothing when there are no URLs", () => {
+    expect(urlsInText("no links here")).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("buildAssessment", () => {
+  const meta = { model: "claude-test", assessedAt: NOW.toISOString() };
+  const national2024 = { violent: 359, property: 1760 };
+
+  it("scores specific figures and fills in the record", () => {
+    const result = buildAssessment(area, extraction({ violentCrimePer100k: national2024.violent, propertyCrimePer100k: national2024.property }), [src(1)], meta);
+    expect(result).toMatchObject({
+      areaKey: area.key,
+      area,
+      score: 50,
+      grade: "C",
+      violentVsNational: 1,
+      propertyVsNational: 1,
+      dataYear: 2024,
+      method: "ai_web_research",
+      model: "claude-test",
+      assessedAt: NOW.toISOString(),
+      confidence: "high",
+      summary: "Reported crime is about half the national rate.",
+    });
+    expect(result.sources).toEqual([src(1)]);
+    expect("sig" in result).toBe(false);
+  });
+
+  it("gives score null and no rates when the figures are not for this jurisdiction", () => {
+    const result = buildAssessment(area, extraction({ figuresAreForThisJurisdiction: false }), [src(1)], meta);
+    expect(result).toMatchObject({
+      score: null,
+      grade: null,
+      violentCrimePer100k: null,
+      propertyCrimePer100k: null,
+      violentVsNational: null,
+      propertyVsNational: null,
+      dataYear: null,
+      confidence: "low",
+    });
+    expect(result.concerns[0]).toMatch(/could not be scored/);
+    // The model's own concerns stay, after the notice.
+    expect(result.concerns).toContain("Some car break-ins");
+  });
+
+  it("gives score null when no figures are given at all", () => {
+    const result = buildAssessment(area, extraction({ violentCrimePer100k: null, propertyCrimePer100k: null }), [], meta);
+    expect(result.score).toBeNull();
+    expect(result.confidence).toBe("low");
+    expect(result.dataYear).toBeNull();
+  });
+
+  it("recalculates a rate that disagrees with its count and population, and says so", () => {
+    // 90 offenses in 10,000 residents is 900 per 100k, but the model wrote 9 (a per-1,000 figure).
+    const result = buildAssessment(
+      area,
+      extraction({ violentCrimePer100k: 9, violentCrimeCount: 90, population: 10_000, propertyCrimePer100k: null }),
+      [],
+      meta,
+    );
+    expect(result.violentCrimePer100k).toBe(900);
+    expect(result.concerns.some((c) => /recalculated/.test(c))).toBe(true);
+    expect(result.violentVsNational).toBe(Math.round((900 / 359) * 100) / 100);
+  });
+
+  it("does not flag a rate that agrees with its count", () => {
+    const result = buildAssessment(area, extraction({ violentCrimePer100k: 500, violentCrimeCount: 50, population: 10_000 }), [], meta);
+    expect(result.violentCrimePer100k).toBe(500);
+    expect(result.concerns.some((c) => /recalculated/.test(c))).toBe(false);
+  });
+
+  it("derives a missing rate from count and population without flagging it", () => {
+    const result = buildAssessment(area, extraction({ violentCrimePer100k: null, violentCrimeCount: 50, population: 10_000 }), [], meta);
+    expect(result.violentCrimePer100k).toBe(500);
+    expect(result.concerns.some((c) => /recalculated/.test(c))).toBe(false);
+  });
+
+  it("forces low confidence for modeled estimates", () => {
+    const result = buildAssessment(area, extraction({ figuresAreModeledEstimates: true, confidence: "high" }), [], meta);
+    expect(result.score).not.toBeNull();
+    expect(result.confidence).toBe("low");
+  });
+
+  it("forces low confidence when only property crime could be scored", () => {
+    const result = buildAssessment(area, extraction({ violentCrimePer100k: null, confidence: "high" }), [], meta);
+    expect(result.score).not.toBeNull();
+    expect(result.violentVsNational).toBeNull();
+    expect(result.confidence).toBe("low");
+  });
+
+  it("caps confidence for small populations", () => {
+    expect(buildAssessment(area, extraction({ population: 3_000, confidence: "high" }), [], meta).confidence).toBe("medium");
+    expect(buildAssessment(area, extraction({ population: 600, confidence: "high" }), [], meta).confidence).toBe("low");
+    expect(buildAssessment(area, extraction({ population: 600, confidence: "medium" }), [], meta).confidence).toBe("low");
+    expect(buildAssessment(area, extraction({ population: 50_000, confidence: "high" }), [], meta).confidence).toBe("high");
+  });
+
+  it("treats rates outside plausible bounds as missing", () => {
+    const result = buildAssessment(area, extraction({ violentCrimePer100k: 400_000, propertyCrimePer100k: 1_760 }), [], meta);
+    expect(result.violentCrimePer100k).toBeNull();
+    expect(result.violentVsNational).toBeNull();
+    expect(result.confidence).toBe("low");
+  });
+
+  it("lists the sources the model picked first, in its order, then the rest", () => {
+    const sources = [src(1), src(2), src(3), src(4)];
+    const result = buildAssessment(area, extraction({ sourceNumbers: [3, 2] }), sources, meta);
+    expect(result.sources.map((s) => s.url)).toEqual([
+      "https://example.com/3",
+      "https://example.com/2",
+      "https://example.com/1",
+      "https://example.com/4",
+    ]);
+  });
+
+  it("ignores out-of-range, zero, negative and repeated picks", () => {
+    const sources = [src(1), src(2)];
+    const result = buildAssessment(area, extraction({ sourceNumbers: [0, -1, 9, 2, 2] }), sources, meta);
+    expect(result.sources.map((s) => s.url)).toEqual(["https://example.com/2", "https://example.com/1"]);
+  });
+
+  it("never returns more than 6 sources", () => {
+    const sources = Array.from({ length: 12 }, (_, i) => src(i + 1));
+    const result = buildAssessment(area, extraction({ sourceNumbers: [12, 11] }), sources, meta);
+    expect(result.sources).toHaveLength(6);
+    expect(result.sources[0].url).toBe("https://example.com/12");
+  });
+
+  it("trims, drops empty items and caps the bullet lists at 6", () => {
+    const result = buildAssessment(
+      area,
+      extraction({
+        concerns: ["  a  ", "", "   ", "b", "c", "d", "e", "f", "g", "h"],
+        positives: Array.from({ length: 9 }, (_, i) => `p${i}`),
+        hotspots: ["  North end ", ""],
+      }),
+      [],
+      meta,
+    );
+    expect(result.concerns.slice(0, 2)).toEqual(["a", "b"]);
+    expect(result.concerns).toHaveLength(6);
+    expect(result.positives).toHaveLength(6);
+    expect(result.hotspots).toEqual(["North end"]);
+  });
+
+  it("rounds a fractional population and data year", () => {
+    const result = buildAssessment(area, extraction({ population: 20_000.4, dataYear: 2023.6 }), [], meta);
+    expect(result.dataYear).toBe(2024);
+  });
+
+  it("never contains null, undefined or NaN text", () => {
+    const text = JSON.stringify(buildAssessment(area, extraction({ figuresAreForThisJurisdiction: false }), [], meta));
+    expect(text).not.toMatch(/undefined|NaN/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("researchAreaSafety", () => {
+  const memoText = "Jurisdiction: Painesville. Figures: violent 180 per 100k. Sources: https://typed.example/memo-only";
+  const extractionJson = (overrides: Partial<SafetyExtraction> = {}) => textMessage(JSON.stringify(extraction(overrides)));
+  const deps = (run: ReturnType<typeof scriptedRunner>["run"]) => ({ run, now: () => NOW, model: "claude-test", effort: "low" as const });
+
+  function userText(body: BetaStreamParams): string {
+    const message = body.messages[0];
+    return typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+  }
+
+  it("sends the research question, then an extraction call with the memo and numbered sources", async () => {
+    const research = makeMessage(
+      [
+        { type: "text", text: "Searching now." },
+        toolUse(),
+        searchToolResult(searchResult("https://hit.example/h", "Hit")),
+        fetchToolResult("https://fbi.example/cde", "FBI CDE"),
+        citedText(memoText, "https://cited.example/c"),
+      ],
+      { model: "claude-served", usage: { input_tokens: 1000, output_tokens: 300, server_tool_use: { web_search_requests: 2 } } },
+    );
+    const { run, calls } = scriptedRunner([research, extractionJson({ sourceNumbers: [2] })]);
+    const result = await researchAreaSafety(area, deps(run));
+
+    expect(calls).toHaveLength(2);
+    const [first, second] = calls;
+    // Research call
+    expect(first.model).toBe("claude-test");
+    expect(first.output_config?.effort).toBe("low");
+    expect(first.messages).toHaveLength(1);
+    expect(first.messages[0].role).toBe("user");
+    expect(userText(first)).toContain("Painesville (city)");
+    expect(userText(first)).toContain("Today's date: 2026-03-10");
+    expect((first.tools as { name: string }[] | undefined)?.map((t) => t.name)).toEqual(["web_search", "web_fetch"]);
+    expect(first.fallbacks).toBe("default");
+    expect(first.betas?.length).toBeGreaterThan(0);
+    // Extraction call: schema-constrained, no tools, memo and sources inline.
+    expect(second.tools).toBeUndefined();
+    expect(second.output_config?.format).toMatchObject({ type: "json_schema" });
+    const prompt = userText(second);
+    expect(prompt).toContain("<memo>");
+    expect(prompt).toContain(memoText);
+    expect(prompt).not.toContain("Searching now.");
+    expect(prompt).toContain("1. Cited https://cited.example/c - https://cited.example/c");
+    expect(prompt).toContain("2. FBI CDE - https://fbi.example/cde");
+    expect(prompt).not.toContain("hit.example");
+
+    expect(result.method).toBe("ai_web_research");
+    expect(result.model).toBe("claude-served");
+    expect(result.assessedAt).toBe(NOW.toISOString());
+    // The model's pick (#2) is listed first.
+    expect(result.sources.map((s) => s.url)).toEqual(["https://fbi.example/cde", "https://cited.example/c"]);
+    expect(result.score).not.toBeNull();
+  });
+
+  it("gives the extraction step the closing text of the turn, not remarks between tool calls", async () => {
+    const research = makeMessage([
+      { type: "text", text: "I will start by searching the FBI site." },
+      toolUse("a"),
+      searchToolResult(searchResult("https://x.example/1")),
+      { type: "text", text: "That did not help, trying another query." },
+      toolUse("b"),
+      searchToolResult(searchResult("https://x.example/2")),
+      { type: "text", text: "FINAL MEMO part one. " },
+      { type: "text", text: "FINAL MEMO part two." },
+    ]);
+    const { run, calls } = scriptedRunner([research, extractionJson()]);
+    await researchAreaSafety(area, deps(run));
+    const prompt = userText(calls[1]);
+    expect(prompt).toContain("FINAL MEMO part one. FINAL MEMO part two.");
+    expect(prompt).not.toContain("I will start");
+    expect(prompt).not.toContain("trying another query");
+  });
+
+  it("falls back to all the text written when the turn ends on a tool block", async () => {
+    const research = makeMessage([{ type: "text", text: "Only note I wrote." }, toolUse(), searchToolResult(searchResult("https://x.example/1"))]);
+    const { run, calls } = scriptedRunner([research, extractionJson()]);
+    await researchAreaSafety(area, deps(run));
+    expect(userText(calls[1])).toContain("Only note I wrote.");
+  });
+
+  describe("pause_turn", () => {
+    const partOne = [{ type: "text", text: "part one" }, toolUse("1"), searchToolResult(searchResult("https://p.example/1"))];
+    const partTwo = [{ type: "text", text: "part two" }, toolUse("2"), searchToolResult(searchResult("https://p.example/2"))];
+    const pause = (content: unknown[]) => makeMessage(content, { stop_reason: "pause_turn" });
+
+    it("resumes with the question plus ONE assistant message holding everything produced so far", async () => {
+      const finish = makeMessage([{ type: "text", text: "the closing memo" }]);
+      const { run, calls } = scriptedRunner([pause(partOne), pause(partTwo), finish, extractionJson()]);
+      const result = await researchAreaSafety(area, deps(run));
+
+      expect(calls).toHaveLength(4);
+      expect(calls[0].messages).toHaveLength(1);
+      // First resume: the question and the first part.
+      expect(calls[1].messages).toHaveLength(2);
+      expect(calls[1].messages[0]).toEqual(calls[0].messages[0]);
+      expect(calls[1].messages[1]).toEqual({ role: "assistant", content: partOne });
+      // Second resume: the same question and ONE assistant message with both parts, in order.
+      expect(calls[2].messages).toHaveLength(2);
+      expect(calls[2].messages[0]).toEqual(calls[0].messages[0]);
+      expect(calls[2].messages[1]).toEqual({ role: "assistant", content: [...partOne, ...partTwo] });
+      // Same tools and system on each resume.
+      expect(calls[2].tools).toEqual(calls[0].tools);
+      expect(calls[2].system).toEqual(calls[0].system);
+      // The memo is the closing text only, and both pauses' pages are available as sources.
+      expect(userText(calls[3])).toContain("the closing memo");
+      expect(userText(calls[3])).not.toContain("part one");
+      expect(result.sources.map((s) => s.url)).toEqual(["https://p.example/1", "https://p.example/2"]);
+    });
+
+    it("allows at most 3 resumes, then throws upstream_error", async () => {
+      const { run, calls } = scriptedRunner([pause(partOne), pause(partTwo), pause(partOne), pause(partTwo), extractionJson()]);
+      const error = await researchAreaSafety(area, deps(run)).catch((e) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error.code).toBe("upstream_error");
+      // One request plus three resumes; the fifth scripted reply was never requested.
+      expect(calls).toHaveLength(4);
+    });
+
+    it("accepts a turn that finishes on the third resume", async () => {
+      const { run, calls } = scriptedRunner([pause(partOne), pause(partTwo), pause(partOne), makeMessage([{ type: "text", text: "memo" }]), extractionJson()]);
+      const result = await researchAreaSafety(area, deps(run));
+      expect(calls).toHaveLength(5);
+      expect(result.method).toBe("ai_web_research");
+    });
+
+    it("adds up usage from every response for the cost log", async () => {
+      const usage = { input_tokens: 10, output_tokens: 5, server_tool_use: { web_search_requests: 1 } };
+      const { run } = scriptedRunner([
+        makeMessage(partOne, { stop_reason: "pause_turn", usage }),
+        makeMessage([{ type: "text", text: "memo" }], { usage }),
+        extractionJson(),
+      ]);
+      await researchAreaSafety(area, deps(run));
+      const info = vi.mocked(console.info).mock.calls.map((c) => String(c[0])).join("\n");
+      expect(info).toMatch(/2 searches/);
+    });
+  });
+
+  describe("sources", () => {
+    it("uses URLs typed in the memo only when no tool result exists", async () => {
+      const { run, calls } = scriptedRunner([textMessage(memoText), extractionJson()]);
+      await researchAreaSafety(area, deps(run));
+      expect(userText(calls[1])).toContain("1. typed.example - https://typed.example/memo-only");
+    });
+
+    it("never offers URLs the model merely typed when tool results exist", async () => {
+      const research = makeMessage([toolUse(), searchToolResult(searchResult("https://real.example/r", "Real")), { type: "text", text: memoText }]);
+      const { run, calls } = scriptedRunner([research, extractionJson()]);
+      const result = await researchAreaSafety(area, deps(run));
+      expect(userText(calls[1])).toContain("1. Real - https://real.example/r");
+      expect(userText(calls[1])).not.toContain("typed.example/memo-only</sources>");
+      expect(userText(calls[1]).split("<sources>")[1]).not.toContain("typed.example");
+      expect(result.sources.map((s) => s.url)).toEqual(["https://real.example/r"]);
+    });
+
+    it("says so when there are no sources at all", async () => {
+      const { run, calls } = scriptedRunner([textMessage("Memo without links."), extractionJson()]);
+      const result = await researchAreaSafety(area, deps(run));
+      expect(userText(calls[1])).toContain("(no sources recorded)");
+      expect(result.sources).toEqual([]);
+    });
+
+    it("ranks cited and fetched pages ahead of search hits in the numbered list", async () => {
+      const research = makeMessage([
+        toolUse(),
+        searchToolResult(searchResult("https://hit.example/1"), searchResult("https://hit.example/2")),
+        fetchToolResult("https://opened.example/3", "Opened"),
+        { type: "text", text: "memo" },
+      ]);
+      const { run, calls } = scriptedRunner([research, extractionJson()]);
+      await researchAreaSafety(area, deps(run));
+      const list = userText(calls[1]).split("<sources>")[1];
+      expect(list).toContain("1. Opened - https://opened.example/3");
+    });
+  });
+
+  describe("failures", () => {
+    const rejects = async (script: Parameters<typeof scriptedRunner>[0]) => {
+      const { run, calls } = scriptedRunner(script);
+      const error = await researchAreaSafety(area, deps(run)).catch((e) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      return { error: error as ApiError, calls };
+    };
+
+    it("maps unreadable extraction JSON to ai_error", async () => {
+      const { error } = await rejects([textMessage("memo"), textMessage("this is not json")]);
+      expect(error.code).toBe("ai_error");
+      expect(error.message).toMatch(/unreadable/);
+    });
+
+    it("maps incomplete extraction JSON to ai_error", async () => {
+      const { summary: _omit, ...partial } = extraction();
+      void _omit;
+      const { error } = await rejects([textMessage("memo"), textMessage(JSON.stringify(partial))]);
+      expect(error.code).toBe("ai_error");
+      expect(error.message).toMatch(/incomplete/);
+    });
+
+    it("rejects extraction JSON of the wrong shape (strings for numbers)", async () => {
+      const { error } = await rejects([textMessage("memo"), textMessage(JSON.stringify({ ...extraction(), dataYear: "2024" }))]);
+      expect(error.code).toBe("ai_error");
+    });
+
+    it("maps a refusal during research to ai_refused and stops", async () => {
+      const { error, calls } = await rejects([makeMessage([], { stop_reason: "refusal", stop_details: { explanation: "policy" } })]);
+      expect(error.code).toBe("ai_refused");
+      expect(calls).toHaveLength(1);
+    });
+
+    it("maps a refusal during extraction to ai_refused", async () => {
+      const { error } = await rejects([textMessage("memo"), makeMessage([], { stop_reason: "refusal" })]);
+      expect(error.code).toBe("ai_refused");
+    });
+
+    it("maps max_tokens during research to ai_error", async () => {
+      const { error } = await rejects([makeMessage([{ type: "text", text: "cut off" }], { stop_reason: "max_tokens" })]);
+      expect(error.code).toBe("ai_error");
+    });
+
+    it("maps max_tokens during extraction to ai_error, not a JSON parse error", async () => {
+      const { error } = await rejects([textMessage("memo"), textMessage('{"summary": "cut', { stop_reason: "max_tokens" })]);
+      expect(error.code).toBe("ai_error");
+      expect(error.message).toMatch(/ran out of room/);
+    });
+
+    it("maps an empty memo to ai_error without calling extraction", async () => {
+      const { error, calls } = await rejects([makeMessage([])]);
+      expect(error.code).toBe("ai_error");
+      expect(calls).toHaveLength(1);
+    });
+
+    it("maps SDK errors from the runner (rate limit, bad key)", async () => {
+      const limited = await rejects([new Anthropic.RateLimitError(429, {}, "slow", new Headers({ "retry-after": "5" }))]);
+      expect(limited.error.code).toBe("rate_limited");
+      expect(limited.error.retryAfterSeconds).toBe(5);
+      const auth = await rejects([new Anthropic.AuthenticationError(401, {}, "bad", new Headers())]);
+      expect(auth.error.code).toBe("not_configured");
+    });
+
+    it("retries a rejected fallback option once, without it", async () => {
+      const bad = new Anthropic.BadRequestError(400, {}, "unsupported option", new Headers());
+      const { run, calls } = scriptedRunner([bad, textMessage("memo"), extractionJson()]);
+      const result = await researchAreaSafety(area, deps(run));
+      expect(calls).toHaveLength(3);
+      expect(calls[0].fallbacks).toBe("default");
+      expect(calls[1].fallbacks).toBeUndefined();
+      expect(result.method).toBe("ai_web_research");
+    });
+  });
+
+  it("never calls the network: with no runner and no key it fails as not_configured before any request", async () => {
+    // defaultRunner would need a key; without one it must refuse locally.
+    const error = await researchAreaSafety(area).catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.code).toBe("not_configured");
+  });
+});
+
+// Type-only guard: the fake messages really are BetaMessage-shaped.
+const _typecheck: BetaMessage = textMessage("x");
+void _typecheck;

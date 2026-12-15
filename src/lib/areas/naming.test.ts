@@ -36,6 +36,13 @@ describe("naming helpers", () => {
     });
   });
 
+  it("gives the postal-city fallback a full county name whatever the listing source sent", () => {
+    expect(postalCityArea("Painesville", "OH", "Lake").county).toBe("Lake County");
+    expect(postalCityArea("Painesville", "OH", " Lake County ").county).toBe("Lake County");
+    expect(postalCityArea("New Orleans", "LA", "Orleans Parish").county).toBe("Orleans Parish");
+    expect(postalCityArea("Painesville", "OH", "  ").county).toBeNull();
+  });
+
   it("knows Ohio's FIPS code", () => {
     expect(STATE_FIPS["39"]).toBe("OH");
     expect(Object.keys(STATE_FIPS)).toHaveLength(56);

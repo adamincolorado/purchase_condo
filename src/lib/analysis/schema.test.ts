@@ -205,6 +205,19 @@ describe("normalizeAnalysis", () => {
       expect(result.questionsToAsk).toHaveLength(8);
     });
 
+    // schema.ts cleanBullets: the marker pattern /^\s*[-*•]\s*/ allows zero spaces after the marker, so a leading minus
+    // sign is eaten and "-12% vs the median" becomes "12% vs the median" (the opposite meaning).
+    it.fails("keeps a leading minus sign that is part of a number", () => {
+      const result = normalizeAnalysis(model({ strengths: { location: ["-12% price per sq ft versus the median"], property: [], unit: [] } }), 3);
+      expect(result.strengths.location).toEqual(["-12% price per sq ft versus the median"]);
+    });
+
+    // schema.ts cleanBullets: only one "*" is stripped, so markdown bold at the start leaves stray asterisks.
+    it.fails("does not leave stray asterisks when a bullet starts with markdown bold", () => {
+      const result = normalizeAnalysis(model({ strengths: { location: ["**Quiet street** near shops"], property: [], unit: [] } }), 3);
+      expect(result.strengths.location[0]).not.toMatch(/^\*/);
+    });
+
     it("keeps the first occurrence order", () => {
       const result = normalizeAnalysis(model({ questionsToAsk: ["b", "a", "B"] }), 3);
       expect(result.questionsToAsk).toEqual(["b", "a"]);

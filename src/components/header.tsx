@@ -31,12 +31,12 @@ export function Header({
                 {status.provider.isDemo && <Tag tone="dark">Demo</Tag>}
               </StatusItem>
               <StatusItem label="AI">
-                {status.ai.configured ? (
+                {status.provider.isDemo ? (
+                  <Tag title="Demo listings are scored by fixed rules and demo areas use invented figures, so no AI model is called">Not used in demo</Tag>
+                ) : status.ai.configured ? (
                   <span className="num font-medium">{status.ai.model}</span>
                 ) : (
-                  <Tag tone="warn" title={status.provider.isDemo ? "Demo analyses are produced by fixed rules" : undefined}>
-                    AI not configured
-                  </Tag>
+                  <Tag tone="warn">AI not configured</Tag>
                 )}
               </StatusItem>
               <StatusItem label="Cache">
@@ -140,7 +140,7 @@ export function Banners({
           <Notice
             tone="error"
             role="alert"
-            title="AI analysis is not set up"
+            title="AI analysis is unavailable right now"
             action={
               <button type="button" className="btn btn-secondary btn-sm" onClick={onRecheckAi}>
                 Check again

@@ -60,7 +60,10 @@ export function AppView({ state, derived, actions }: { state: PipelineState; der
             onChange={actions.setParams}
             onSearch={actions.search}
             onStop={actions.stop}
-            costHint={statusData?.ai.configured && state.sessionCost.analyses === 0 ? { maxProperties: derived.limits.maxAnalysesPerRun } : null}
+            costHint={
+              // Demo runs never call the AI, so they cost nothing.
+              statusData?.ai.configured && !statusData.provider.isDemo && state.sessionCost.analyses === 0 ? { maxProperties: derived.limits.maxAnalysesPerRun } : null
+            }
           />
           <FilterPanel settings={state.settings} defaults={defaults} onChange={actions.setSettings} />
         </aside>

@@ -217,36 +217,35 @@ export function ResultCard({
       </div>
 
       <div className="min-w-0">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <p className="flex flex-wrap items-baseline gap-x-2">
-              <span className="num text-[22px] leading-tight font-semibold" data-testid="card-price">
-                {usd(listing.price)}
-              </span>
-              {row.pricePerSqft && <span className="num text-xs text-muted">{usd(Math.round(row.pricePerSqft))}/sq ft</span>}
-            </p>
-            <h3 className="text-[15px] leading-snug font-semibold [overflow-wrap:anywhere]">
-              <button
-                type="button"
-                className="text-left after:absolute after:inset-0 hover:underline focus-visible:after:outline-2 focus-visible:after:outline-accent"
-                onClick={() => {
-                  onSelect();
-                  onOpen();
-                }}
-              >
-                {title}
-              </button>
-            </h3>
-            <p className="text-xs text-muted">
-              {listing.address.city}, {listing.address.state} {listing.address.zip} <span aria-hidden="true">·</span>{" "}
-              <span className="num">{listing.distanceMiles.toFixed(1)} mi</span>
-            </p>
-          </div>
+        {/* Phones: the score sits beside the price and the address gets the full width. */}
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 [grid-template-areas:'price_score''title_title''place_place'] sm:[grid-template-areas:'price_score''title_score''place_score']">
+          <p className="flex flex-wrap items-baseline gap-x-2 [grid-area:price]">
+            <span className="num text-[22px] leading-tight font-semibold" data-testid="card-price">
+              {usd(listing.price)}
+            </span>
+            {row.pricePerSqft && <span className="num text-xs text-muted">{usd(Math.round(row.pricePerSqft))}/sq ft</span>}
+          </p>
+          <h3 className="text-[15px] leading-snug font-semibold [grid-area:title] [overflow-wrap:anywhere]">
+            <button
+              type="button"
+              className="text-left after:absolute after:inset-0 hover:underline focus-visible:after:outline-2 focus-visible:after:outline-accent"
+              onClick={() => {
+                onSelect();
+                onOpen();
+              }}
+            >
+              {title}
+            </button>
+          </h3>
+          <p className="text-xs text-muted [grid-area:place]">
+            {listing.address.city}, {listing.address.state} {listing.address.zip} <span aria-hidden="true">·</span>{" "}
+            <span className="num">{listing.distanceMiles.toFixed(1)} mi</span>
+          </p>
           {a && !row.changedSinceAnalysis && (
-            <div className="w-24 shrink-0 text-right sm:w-32" data-testid="card-deal">
-              <p className="num text-[28px] leading-none font-semibold text-accent-strong">{a.result.deal.score}</p>
+            <div className="text-right [grid-area:score] sm:w-32" data-testid="card-deal">
+              <p className="num text-[24px] leading-none font-semibold text-accent-strong sm:text-[28px]">{a.result.deal.score}</p>
               <p className="mt-0.5 text-[11px] font-semibold tracking-[0.06em] text-ink-soft uppercase">{RATING_LABELS[a.result.deal.rating]}</p>
-              <Meter value={a.result.deal.score} label={`Deal score for ${title}`} showLabel={false} className="mt-1" />
+              <Meter value={a.result.deal.score} label={`Deal score for ${title}`} showLabel={false} className="mt-1 hidden sm:block" />
             </div>
           )}
         </div>

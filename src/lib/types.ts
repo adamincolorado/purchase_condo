@@ -219,6 +219,7 @@ export interface AreaRef {
   /** Display name, e.g. "Painesville (city)" or "Concord Township". */
   name: string;
   kind: AreaKind;
+  /** Full county name ready to display, e.g. "Lake County" (never just "Lake"). */
   county: string | null;
   state: string;
   /**

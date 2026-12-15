@@ -135,7 +135,7 @@ describe("resolveAreas: naming rule", () => {
 });
 
 describe("resolveAreas: failures fall back to the postal city", () => {
-  const fallback = { key: "oh|painesville-postal", name: "Painesville, OH (postal city)", kind: "postal_city", county: "Lake", state: "OH", source: "listing" };
+  const fallback = { key: "oh|painesville-postal", name: "Painesville, OH (postal city)", kind: "postal_city", county: "Lake County", state: "OH", source: "listing" };
 
   it("handles malformed responses without throwing", async () => {
     respondWith({ errors: ["Invalid coordinates"] }, "not an object", censusBody({ county: null }));
