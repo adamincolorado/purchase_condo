@@ -217,7 +217,7 @@ npm run dev         # development server (http://localhost:3000)
 npm run build       # production build
 npm start           # run the production build
 npm run lint
-npm run typecheck
+npm run typecheck   # generates the route types first, so it also works on a fresh clone
 npm test            # unit tests (Vitest), no network needed
 npm run test:e2e    # browser tests (Playwright)
 npm run test:live   # opt-in checks against the real services (see above)
