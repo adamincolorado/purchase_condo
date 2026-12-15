@@ -107,8 +107,9 @@ The score is a screening aid computed from public crime figures, never from who 
 - A score needs a violent crime rate; a property crime rate alone is not enough. Figures that look like the wrong unit (for example a rate per 1,000 residents) are not used unless the offense count and population are there to check them.
 - If an area cannot be scored (no key, no figures found, or figures that look wrong), the listing is kept and flagged, not removed.
 - Research that failed (the model ran out of time, or declined) is not repeated on every search: the area shows as "Not researched" for 6 hours. Open the area's row and press "Research again" to run it sooner; that button is also there for any researched area whose figures you doubt. Each run counts toward the daily limit.
-- If "Research again" fails on an area that already has a score, the earlier assessment stays in place (an area rated unsafe stays blocked) and the failure is shown next to it with a Retry button.
-- The web research is the expensive step, so its findings are saved as soon as they exist. If the short step that turns them into a record then fails (for example the AI provider is briefly overloaded), the next attempt picks the findings up for up to 6 hours instead of paying for the research again.
+- If "Research again" fails on an area that already has a score, the earlier assessment stays in place (an area rated unsafe stays blocked) and the failure is shown next to it with a Retry button. That failed attempt may have been charged, so Resume and the Retry in the summary strip leave it alone; only the area's own Retry runs it again.
+- The web research is the expensive step, so its findings are saved as soon as they exist. If the short step that turns them into a record then fails (for example the AI provider is briefly overloaded or slow), the message says "The research itself is saved", and the next attempt picks the findings up for up to 6 hours instead of paying for the research again.
+- "Research again" always means new research: it never reuses findings that are as old as the assessment it replaces.
 - Small towns can swing on a handful of incidents, and figures may belong to a neighboring or same-named place. Each area lists its sources. Check them before ruling a place out.
 
 ### Highways and major roads
@@ -147,7 +148,9 @@ Any listing can be analyzed on request, including one a filter removed; the mode
 
 If the model declines a request, the API may answer with a fallback model (the app turns this on). The model that actually answered is recorded with each analysis.
 
-Failures are not paid for over and over. An analysis that fails is shown as failed and is not retried on its own, and after three AI failures in a row the app pauses that kind of call (property analysis, or area research) for 10 minutes and says why in a banner. A success in between resets the count.
+Failures are not paid for over and over. An analysis that fails is shown as failed and is not retried on its own, and after three AI failures in a row the app pauses that kind of call (property analysis, or area research) for 10 minutes and says why in a banner. A success in between resets the count. Failures from before a request reached the model (a listing whose details would not load, for example) do not count.
+
+While analyses are blocked (a pause, the daily limit, a missing key) the banner "AI analysis is unavailable right now" stays up. For a pause or the daily limit the page asks the server again when the block is due to end and clears the banner by itself; "Check again" asks right away. Properties that could not be analyzed in the meantime do not start by themselves afterwards, because that could be hours later with nobody watching: press "Analyze N more".
 
 ### Cost (estimates, not measurements)
 
@@ -199,7 +202,9 @@ When something does not work:
    - The AI status in the header reads "Switched off": the deployment has no Redis store. Hover over it, or read the banner, for the reason.
    - "The AI provider's account cannot pay for requests": the account is out of credit. The queue stops; nothing was charged for the rejected request. Add credit, then press "Check again".
    - "The AI provider rejected the request": the provider turned one request down before running it, and that request was not charged. The message quotes the provider's reason. It can be one listing's problem (a photo it cannot read) or a model or effort setting it does not accept; in the second case every request fails and the pause below kicks in.
-   - "...is paused for about N more minutes because 3 attempts in a row failed": the safeguard against paying for the same failure repeatedly. The message quotes the last failure. Fix the cause if there is one (model settings, `ANALYSIS_EFFORT`, `MAX_PHOTOS_PER_LISTING`); the pause ends by itself, and "Check again" in the banner asks the server whether it has.
+   - "...is paused for about N more minutes because 3 attempts in a row failed": the safeguard against paying for the same failure repeatedly. The message quotes the last failure. Fix the cause if there is one (model settings, `ANALYSIS_EFFORT`, `MAX_PHOTOS_PER_LISTING`); the pause ends by itself, and the page notices when it has ("Check again" in the banner asks sooner).
+   - "The AI provider's answer broke off part-way through": the connection failed after the model had started writing. What it had written may be charged, so the request is not repeated automatically and it counts toward the pause above. Press Retry.
+   - "The AI provider had a temporary problem" or "The connection to the AI provider was lost": the request failed before an answer began. The page tries once more by itself; after that, press Retry.
    - "The full description and photos of this listing could not be loaded": a very large search returned shortened listings, and the listing source did not answer when the full one was requested for the analysis. Nothing was charged. Try again, or narrow the search.
    - Analysis time-outs: the model call was too slow for the 300-second limit. Nothing is saved for a timed-out analysis, and it is not retried automatically because the tokens may already have been billed. Press Retry, or lower `ANALYSIS_EFFORT` to `medium`.
    - "These search results are out of date. Search again.": the listings the browser holds were issued more than 48 hours ago, or the server's keys changed. Run the search again; stored analyses and safety research are reused.

@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BetaMessage, BetaStreamParams } from "../ai/client";
-import { RequestRejectedError } from "../ai/client";
+import { InterruptedAnswerError, RequestRejectedError } from "../ai/client";
 import { ApiError } from "../api/server";
 import { clearAppEnv, makeAreaRef, makeMessage, scriptedRunner, textMessage } from "../testing/factories";
 import {
@@ -828,13 +828,68 @@ describe("researchAreaSafety", () => {
         expect(sleep).not.toHaveBeenCalled();
       });
 
-      it("does not retry a timeout of the extraction call", async () => {
+      it("does not retry a timeout of the extraction call in the same request", async () => {
         const { run, calls } = scriptedRunner([textMessage("memo"), new Anthropic.APIConnectionTimeoutError(), extractionJson()]);
         const { sleep } = sleeps();
-        const error = await researchAreaSafety(area, { ...deps(run), sleep, saveMemo: async () => true }).catch((e) => e);
-        expect(error.code).toBe("ai_error");
+        await researchAreaSafety(area, { ...deps(run), sleep, saveMemo: async () => true }).catch((e) => e);
         expect(calls).toHaveLength(2);
         expect(sleep).not.toHaveBeenCalled();
+      });
+
+      it("reports a timeout as passing trouble when the findings are saved: a new attempt repeats only the last step", async () => {
+        for (const extra of [{ saveMemo: async () => true }, { savedMemo: memo() }]) {
+          const replies = "savedMemo" in extra ? [] : [textMessage("memo")];
+          const { run } = scriptedRunner([...replies, new Anthropic.APIConnectionTimeoutError()]);
+          const error = await researchAreaSafety(area, { ...deps(run), sleep: sleeps().sleep, ...extra }).catch((e) => e);
+          expect(error).toBeInstanceOf(ApiError);
+          expect(error.code).toBe("upstream_error");
+          expect(error.message).toMatch(/research itself is saved/);
+          expect(error.message).toContain(area.name);
+        }
+      });
+
+      it("keeps a timeout an AI failure when the findings were not saved", async () => {
+        const { run } = scriptedRunner([textMessage("memo"), new Anthropic.APIConnectionTimeoutError()]);
+        const error = await researchAreaSafety(area, { ...deps(run), sleep: sleeps().sleep }).catch((e) => e);
+        expect(error.code).toBe("ai_error");
+      });
+
+      it("reports trouble inside the streamed answer as passing when the findings are saved, never as a failed research", async () => {
+        const inStream = (type: string) =>
+          new Anthropic.APIError(undefined, { type: "error", error: { type, message: "x" } }, undefined, new Headers(), type as never);
+        const lostConnection = () => {
+          const error = new Anthropic.AnthropicError("terminated");
+          (error as { cause?: unknown }).cause = new TypeError("terminated");
+          return error;
+        };
+        const cases: [() => Error, string][] = [
+          [() => inStream("overloaded_error"), "rate_limited"],
+          [() => inStream("rate_limit_error"), "rate_limited"],
+          [() => inStream("api_error"), "upstream_error"],
+          [lostConnection, "upstream_error"],
+          // The answer had begun: an AI failure anywhere else, but here the findings make a retry cheap.
+          [() => new InterruptedAnswerError(new Anthropic.APIConnectionError({ message: "down" })), "upstream_error"],
+        ];
+        for (const [make, code] of cases) {
+          const { run, calls } = scriptedRunner([textMessage("memo"), make(), make(), make()]);
+          const { sleep } = sleeps();
+          const error = await researchAreaSafety(area, { ...deps(run), sleep, saveMemo: async () => true }).catch((e) => e);
+          expect(error).toBeInstanceOf(ApiError);
+          expect(error.code).toBe(code);
+          expect(error.message).toMatch(/research itself is saved/);
+          // Waited out twice in the same request first.
+          expect(calls).toHaveLength(4);
+          expect(sleep).toHaveBeenCalledTimes(2);
+        }
+      });
+
+      it("still treats an answer that cannot be used as a failure of the findings, saved or not", async () => {
+        for (const extra of [{ saveMemo: async () => true }, {}]) {
+          const { run } = scriptedRunner([textMessage("memo"), textMessage("not json")]);
+          const error = await researchAreaSafety(area, { ...deps(run), sleep: sleeps().sleep, ...extra }).catch((e) => e);
+          expect(error.code).toBe("ai_error");
+          expect(error.message).toMatch(/unreadable safety record/);
+        }
       });
 
       describe("a request the provider rejects", () => {

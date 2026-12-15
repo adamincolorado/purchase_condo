@@ -7,9 +7,12 @@ import {
   assertCompleted,
   emptyUsage,
   estimateCostUsd,
+  defaultRunner,
   finalText,
+  InterruptedAnswerError,
   messageText,
   isPassingTrouble,
+  isTimeout,
   REFUSAL_FALLBACK,
   RequestRejectedError,
   runWithFallbacks,
@@ -306,18 +309,75 @@ describe("toApiError", () => {
   });
 
   it("maps other API errors to ai_error with the status", () => {
-    const conflict = toApiError(new Anthropic.APIError(409, {}, "conflict", headers()), "w");
-    expect(conflict).not.toBeInstanceOf(RequestRejectedError);
-    expect(conflict.code).toBe("ai_error");
-    expect(conflict.message).toContain("409");
-    expect(toApiError(new Anthropic.APIError(undefined, undefined, "odd", undefined), "w").message).toContain("HTTP ?");
+    const gone = toApiError(new Anthropic.APIError(410, {}, "gone", headers()), "w");
+    expect(gone).not.toBeInstanceOf(RequestRejectedError);
+    expect(gone.code).toBe("ai_error");
+    expect(gone.message).toContain("410");
+    const noStatus = toApiError(new Anthropic.APIError(undefined, undefined, "odd", undefined), "w");
+    expect(noStatus.code).toBe("ai_error");
+    expect(noStatus.message).not.toMatch(/HTTP|undefined/);
   });
 
-  it("treats an error event inside a stream that had started as an AI failure, never as something to repeat automatically", () => {
-    // The SDK reports these without a status; part of the answer may already have been billed.
-    const body = { type: "error", error: { type: "overloaded_error", message: "Overloaded" } };
-    const mapped = toApiError(new Anthropic.APIError(undefined, body, undefined, headers(), "overloaded_error"), "w");
-    expect(mapped.code).toBe("ai_error");
+  it("maps a request timeout (408) and a conflict (409) at the provider to upstream_error: nothing ran", () => {
+    for (const status of [408, 409]) {
+      const mapped = toApiError(new Anthropic.APIError(status, {}, "x", headers()), "w");
+      expect(mapped.code).toBe("upstream_error");
+      expect(mapped.message).toContain(String(status));
+    }
+  });
+
+  describe("an error event inside a streamed answer (no HTTP status of its own)", () => {
+    const streamError = (type: string, status?: number) =>
+      new Anthropic.APIError(status, { type: "error", error: { type, message: "x" } }, undefined, headers(), type as never);
+
+    it("maps overload to rate_limited with a 30 second wait, like HTTP 529", () => {
+      const mapped = toApiError(streamError("overloaded_error"), "w");
+      expect(mapped.code).toBe("rate_limited");
+      expect(mapped.retryAfterSeconds).toBe(30);
+    });
+
+    it("maps rate limiting to rate_limited, like HTTP 429", () => {
+      const mapped = toApiError(streamError("rate_limit_error"), "w");
+      expect(mapped.code).toBe("rate_limited");
+      expect(mapped.retryAfterSeconds).toBe(30);
+    });
+
+    it("maps a server error to upstream_error, like HTTP 500", () => {
+      expect(toApiError(streamError("api_error"), "w").code).toBe("upstream_error");
+    });
+
+    it("treats status 200 (the stream's own status) the same as no status", () => {
+      expect(toApiError(streamError("overloaded_error", 200), "w").code).toBe("rate_limited");
+      expect(isPassingTrouble(streamError("overloaded_error", 200))).toBe(true);
+      expect(isPassingTrouble(streamError("invalid_request_error", 200))).toBe(false);
+    });
+
+    it("keeps any other type an AI failure", () => {
+      expect(toApiError(streamError("invalid_request_error"), "w").code).toBe("ai_error");
+    });
+  });
+
+  it("maps an answer that broke off part-way to ai_error: it may be charged, so nothing repeats it automatically", () => {
+    const reasons = [
+      new Anthropic.APIError(undefined, { type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, undefined, headers(), "overloaded_error"),
+      new Anthropic.APIConnectionError({ message: "down" }),
+    ];
+    for (const reason of reasons) {
+      const mapped = toApiError(new InterruptedAnswerError(reason), "analyze this listing");
+      expect(mapped.code).toBe("ai_error");
+      expect(mapped.message).toMatch(/broke off part-way/);
+      expect(mapped.message).toMatch(/may be charged/);
+      expect(mapped.message).toContain("analyze this listing");
+      expect(mapped.retryAfterSeconds).toBeUndefined();
+    }
+  });
+
+  it("maps a connection lost before the answer began to upstream_error", () => {
+    const lost = new Anthropic.AnthropicError("terminated");
+    (lost as { cause?: unknown }).cause = new TypeError("terminated");
+    expect(toApiError(lost, "w").code).toBe("upstream_error");
+    // An SDK error without a network cause is not that.
+    expect(toApiError(new Anthropic.AnthropicError("stream has ended, this shouldn't happen"), "w").code).toBe("ai_error");
   });
 
   it("maps TimeoutError and AbortError by name to upstream_error", () => {
@@ -377,6 +437,148 @@ describe("isPassingTrouble", () => {
     expect(isPassingTrouble(new ApiError("upstream_error", "x"))).toBe(false);
     expect(isPassingTrouble("a string")).toBe(false);
     expect(isPassingTrouble(null)).toBe(false);
+  });
+
+  it("is true for a connection that dropped while the answer was streaming", () => {
+    const wrap = (cause: unknown) => {
+      const error = new Anthropic.AnthropicError("x");
+      (error as { cause?: unknown }).cause = cause;
+      return error;
+    };
+    expect(isPassingTrouble(wrap(new TypeError("terminated")))).toBe(true);
+    expect(isPassingTrouble(wrap(new TypeError("fetch failed")))).toBe(true);
+    expect(isPassingTrouble(wrap(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })))).toBe(true);
+    // undici nests the socket error one level down.
+    expect(isPassingTrouble(wrap(Object.assign(new TypeError("x"), { cause: { code: "UND_ERR_SOCKET" } })))).toBe(true);
+    expect(isPassingTrouble(wrap(new Error("Unexpected event order")))).toBe(false);
+    expect(isPassingTrouble(new Anthropic.AnthropicError("no cause"))).toBe(false);
+  });
+
+  it("is true for an answer that broke off part-way, so paid work that depends on it is not given up", () => {
+    expect(isPassingTrouble(new InterruptedAnswerError(new Anthropic.APIConnectionError({ message: "down" })))).toBe(true);
+  });
+});
+
+describe("isTimeout", () => {
+  it("is true only when the request ran into its time limit", () => {
+    expect(isTimeout(new Anthropic.APIConnectionTimeoutError())).toBe(true);
+    expect(isTimeout(new Anthropic.APIConnectionError({ message: "down" }))).toBe(false);
+    expect(isTimeout(new Anthropic.APIError(408, {}, "x", new Headers()))).toBe(false);
+    expect(isTimeout(new Error("TimeoutError"))).toBe(false);
+  });
+});
+
+// These run the real SDK stream helper against a canned HTTP response, so they
+// also pin down how the SDK reports trouble inside a stream. Nothing leaves the process.
+describe("defaultRunner: trouble before and after the answer began", () => {
+  const encoder = new TextEncoder();
+  const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const messageStart = sse("message_start", {
+    type: "message_start",
+    message: {
+      id: "msg_test",
+      type: "message",
+      role: "assistant",
+      model: "claude-test",
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 10, output_tokens: 0 },
+    },
+  });
+  const answerBegins =
+    sse("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }) +
+    sse("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Partial" } });
+  const answerEnds =
+    sse("content_block_stop", { type: "content_block_stop", index: 0 }) +
+    sse("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 3 } }) +
+    sse("message_stop", { type: "message_stop" });
+  const overloaded = sse("error", { type: "error", error: { type: "overloaded_error", message: "Overloaded" } });
+
+  let requests = 0;
+  /** Answer every request with these stream chunks, then end the stream (or break it with `breakWith`). */
+  function respondWith(chunks: string[], breakWith?: Error) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        requests++;
+        const pending = [...chunks];
+        // One chunk per read; the break comes only after every chunk was delivered
+        // (a stream that errors drops whatever is still queued).
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            const next = pending.shift();
+            if (next !== undefined) controller.enqueue(encoder.encode(next));
+            else if (breakWith) controller.error(breakWith);
+            else controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+      }),
+    );
+  }
+
+  beforeEach(() => {
+    requests = 0;
+    // A key of its own, so the client is built here, with the canned `fetch`.
+    vi.stubEnv("ANTHROPIC_API_KEY", `test-dummy-key-${Math.random()}`);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("returns the complete message of a stream that ends normally", async () => {
+    respondWith([messageStart, answerBegins, answerEnds]);
+    const message = await defaultRunner(body);
+    expect(message.content).toEqual([expect.objectContaining({ type: "text", text: "Partial" })]);
+    expect(message.stop_reason).toBe("end_turn");
+    expect(requests).toBe(1);
+  });
+
+  it("reports an overload before the answer began as it is: safe to wait out and repeat", async () => {
+    respondWith([messageStart, overloaded]);
+    const error = await defaultRunner(body).catch((e) => e);
+    expect(error).toBeInstanceOf(Anthropic.APIError);
+    expect(error).not.toBeInstanceOf(InterruptedAnswerError);
+    expect(isPassingTrouble(error)).toBe(true);
+    expect(toApiError(error, "w").code).toBe("rate_limited");
+    // The SDK does not repeat a request whose stream had opened.
+    expect(requests).toBe(1);
+  });
+
+  it("reports an overload after the answer began as an interrupted answer", async () => {
+    respondWith([messageStart, answerBegins, overloaded]);
+    const error = await defaultRunner(body).catch((e) => e);
+    expect(error).toBeInstanceOf(InterruptedAnswerError);
+    expect(error.reason).toBeInstanceOf(Anthropic.APIError);
+    expect(isPassingTrouble(error)).toBe(true);
+    expect(toApiError(error, "w").code).toBe("ai_error");
+    expect(requests).toBe(1);
+  });
+
+  it("reports a connection lost before the answer began as passing trouble", async () => {
+    respondWith([messageStart], new TypeError("terminated"));
+    const error = await defaultRunner(body).catch((e) => e);
+    expect(error).not.toBeInstanceOf(InterruptedAnswerError);
+    expect(isPassingTrouble(error)).toBe(true);
+    expect(toApiError(error, "w").code).toBe("upstream_error");
+  });
+
+  it("reports a connection lost after the answer began as an interrupted answer", async () => {
+    respondWith([messageStart, answerBegins], new TypeError("terminated"));
+    const error = await defaultRunner(body).catch((e) => e);
+    expect(error).toBeInstanceOf(InterruptedAnswerError);
+    expect(toApiError(error, "w").code).toBe("ai_error");
+  });
+
+  it("leaves a failure that would repeat alone, even after the answer began", async () => {
+    const invalid = sse("error", { type: "error", error: { type: "invalid_request_error", message: "bad" } });
+    respondWith([messageStart, answerBegins, invalid]);
+    const error = await defaultRunner(body).catch((e) => e);
+    expect(error).toBeInstanceOf(Anthropic.APIError);
+    expect(isPassingTrouble(error)).toBe(false);
+    expect(toApiError(error, "w").code).toBe("ai_error");
   });
 });
 

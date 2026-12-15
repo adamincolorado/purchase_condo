@@ -31,6 +31,19 @@ export class RequestRejectedError extends ApiError {
   }
 }
 
+/**
+ * The answer broke off after the model had started writing it (a dropped
+ * connection, an overload reported part-way through). What was written may be
+ * charged, so unlike the same trouble before the answer began this is an AI
+ * failure: shown, counted, and never repeated automatically.
+ */
+export class InterruptedAnswerError extends Error {
+  constructor(readonly reason: unknown) {
+    super("The answer was interrupted part-way through.");
+    this.name = "InterruptedAnswerError";
+  }
+}
+
 export interface RunOptions {
   signal?: AbortSignal;
   /** Hard limit for the whole request, including the SDK's own retry. */
@@ -75,11 +88,16 @@ export const defaultRunner: MessageRunner = async (body, options = {}) => {
   // the whole stream, so a slow request cannot outlive the serverless function.
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  const stream = getClient().beta.messages.stream(body, { signal, timeout: timeoutMs });
   try {
-    return await getClient().beta.messages.stream(body, { signal, timeout: timeoutMs }).finalMessage();
+    return await stream.finalMessage();
   } catch (error) {
     if (deadline.aborted && !options.signal?.aborted) {
       throw new Anthropic.APIConnectionTimeoutError({ message: "The request exceeded its time limit." });
+    }
+    // The same trouble before the answer began is safe to repeat; after it began, it may have been charged.
+    if (isPassingTrouble(error) && (stream.currentMessage?.content.length ?? 0) > 0) {
+      throw new InterruptedAnswerError(error);
     }
     throw error;
   }
@@ -173,11 +191,19 @@ function providerMessage(error: InstanceType<typeof Anthropic.APIError>): string
  */
 export function toApiError(error: unknown, what: string, timeoutHint = ""): ApiError {
   if (error instanceof ApiError) return error;
-  if (error instanceof Anthropic.RateLimitError) {
+  if (error instanceof InterruptedAnswerError) {
+    return new ApiError(
+      "ai_error",
+      `The AI provider's answer broke off part-way through (${what}). What it had written may be charged, so the request was not repeated automatically. Try again.`,
+    );
+  }
+  // An error event inside a streamed answer carries no HTTP status; its type says what it is.
+  const inStream = streamErrorType(error);
+  if (error instanceof Anthropic.RateLimitError || inStream === "rate_limit_error") {
     return new ApiError(
       "rate_limited",
       "The AI provider is rate limiting requests. Waiting a moment before retrying.",
-      retryAfterSeconds(error.headers) ?? 30,
+      retryAfterSeconds((error as InstanceType<typeof Anthropic.APIError>).headers) ?? 30,
     );
   }
   if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
@@ -206,12 +232,19 @@ export function toApiError(error: unknown, what: string, timeoutHint = ""): ApiE
   if (error instanceof Anthropic.APIConnectionError) {
     return new ApiError("upstream_error", "Could not reach the AI provider. Try again.");
   }
-  if (error instanceof Anthropic.OverloadedError) {
+  if (error instanceof Anthropic.OverloadedError || inStream === "overloaded_error") {
     return new ApiError("rate_limited", "The AI provider is overloaded. Waiting a moment before retrying.", 30);
   }
-  if (error instanceof Anthropic.APIError && typeof error.status === "number" && error.status >= 500) {
+  if (
+    error instanceof Anthropic.APIError &&
+    typeof error.status === "number" &&
+    (error.status >= 500 || error.status === 408 || error.status === 409)
+  ) {
     // A failure on the provider's side: nothing was generated, and trying again is reasonable.
     return new ApiError("upstream_error", `The AI provider had a temporary problem (HTTP ${error.status}). Try again.`);
+  }
+  if (inStream === "api_error") {
+    return new ApiError("upstream_error", "The AI provider had a temporary problem. Try again.");
   }
   if (
     error instanceof Anthropic.APIError &&
@@ -236,12 +269,28 @@ export function toApiError(error: unknown, what: string, timeoutHint = ""): ApiE
     );
   }
   if (error instanceof Anthropic.APIError) {
-    return new ApiError("ai_error", `The AI provider returned an error (HTTP ${error.status ?? "?"}): ${providerMessage(error)}`);
+    const status = typeof error.status === "number" ? ` (HTTP ${error.status})` : "";
+    return new ApiError("ai_error", `The AI provider returned an error${status}: ${providerMessage(error)}`);
+  }
+  if (isBrokenStream(error)) {
+    // Before the answer began (see InterruptedAnswerError for the other case): nothing was generated.
+    return new ApiError("upstream_error", "The connection to the AI provider was lost. Try again.");
   }
   if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
     return new ApiError("upstream_error", `Timed out trying to ${what}. Try again.`);
   }
   return new ApiError("ai_error", `Could not ${what}: ${error instanceof Error ? error.message : "unknown error"}`);
+}
+
+/**
+ * The type of an error event that arrived inside a streamed answer, when
+ * `error` is one. The SDK reports these as a plain `APIError` whose HTTP
+ * status is missing (or 200, the status of the stream itself).
+ */
+function streamErrorType(error: unknown): string | undefined {
+  if (!(error instanceof Anthropic.APIError)) return undefined;
+  if (typeof error.status === "number" && error.status !== 200) return undefined;
+  return error.type ?? undefined;
 }
 
 /**
@@ -264,13 +313,22 @@ function isBrokenStream(error: unknown): boolean {
  * that would repeat. Worth waiting out when paid work would otherwise be lost.
  */
 export function isPassingTrouble(error: unknown): boolean {
+  // Only passing trouble is ever wrapped this way.
+  if (error instanceof InterruptedAnswerError) return true;
   // Out of time, or cancelled: waiting longer is not an option.
   if (error instanceof Anthropic.APIConnectionTimeoutError || error instanceof Anthropic.APIUserAbortError) return false;
   if (error instanceof Anthropic.APIConnectionError) return true;
   if (!(error instanceof Anthropic.APIError)) return isBrokenStream(error);
+  // An error event inside a streamed answer.
+  const inStream = streamErrorType(error);
+  if (inStream !== undefined) return inStream === "overloaded_error" || inStream === "api_error" || inStream === "rate_limit_error";
   if (typeof error.status === "number") return error.status === 408 || error.status === 409 || error.status === 429 || error.status >= 500;
-  // An error event inside a response that had already started streaming.
-  return error.type === "overloaded_error" || error.type === "api_error" || error.type === "rate_limit_error";
+  return false;
+}
+
+/** The request ran into its time limit: the model was still working when it was cut off. */
+export function isTimeout(error: unknown): boolean {
+  return error instanceof Anthropic.APIConnectionTimeoutError;
 }
 
 // ---------------------------------------------------------------------------

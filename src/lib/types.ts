@@ -438,10 +438,14 @@ export interface AppStatus {
     configured: boolean;
     model: string;
     /**
-     * Set when a key is present but paid AI calls are switched off on this
-     * deployment (it has nowhere to save results); the text says what to do.
+     * Set when a key is present but new analyses would be refused right now:
+     * the deployment has nowhere to save results, analyses are paused after
+     * repeated failures, or the day's allowance is used up. The text says
+     * what to do.
      */
     blockedReason: string | null;
+    /** For a reason that lifts by itself (a pause, the daily allowance): in how many seconds. */
+    recheckAfterSeconds?: number | null;
   };
   store: {
     kind: "redis" | "file" | "memory";

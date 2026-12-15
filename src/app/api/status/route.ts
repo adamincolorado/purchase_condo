@@ -1,7 +1,7 @@
 import { connection } from "next/server";
 import type { StatusResponse } from "@/lib/api/contracts";
 import { ok, route } from "@/lib/api/server";
-import { paidCallRefusalReason, paidCallsBlockedReason } from "@/lib/budget";
+import { paidCallRefusal, paidCallsBlockedReason } from "@/lib/budget";
 import { getConfig, hasAi } from "@/lib/config";
 import { DEFAULT_FILTERS, DEFAULT_SEARCH } from "@/lib/defaults";
 import { getGeoCoverage } from "@/lib/geo";
@@ -26,8 +26,9 @@ const status = route("status", async () => {
   }
   // With a key but nowhere to save results, paid AI calls are refused: the page shows this reason up front.
   const noStorage = aiConfigured && !provider.isDemo ? paidCallsBlockedReason(config, store) : null;
-  // So does a pause after repeated failures, or a day's allowance that is used up; "Check again" asks anew.
-  const blockedReason = aiConfigured && !provider.isDemo ? (noStorage ?? (await paidCallRefusalReason("analysis"))) : null;
+  // So does a pause after repeated failures, or a day's allowance that is used up. Those lift by
+  // themselves, and the page is told when to ask again.
+  const refusal = aiConfigured && !provider.isDemo ? (noStorage ? { reason: noStorage } : await paidCallRefusal("analysis")) : null;
   if (!noStorage && !store.persistent && config.isVercel) {
     warnings.push(
       config.allowUnsavedResults && aiConfigured
@@ -47,7 +48,12 @@ const status = route("status", async () => {
 
   return ok<StatusResponse>({
     provider: { id: provider.id, label: provider.label, isDemo: provider.isDemo },
-    ai: { configured: aiConfigured, model: config.analysisModel, blockedReason },
+    ai: {
+      configured: aiConfigured,
+      model: config.analysisModel,
+      blockedReason: refusal?.reason ?? null,
+      recheckAfterSeconds: refusal?.retryAfterSeconds ?? null,
+    },
     store: { kind: store.kind, persistent: store.persistent },
     auth: { enabled: Boolean(config.appPassword) },
     limits: {

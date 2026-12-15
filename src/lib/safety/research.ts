@@ -35,6 +35,7 @@ import {
   estimateCostUsd,
   finalText,
   isPassingTrouble,
+  isTimeout,
   type MessageRunner,
   messageText,
   RequestRejectedError,
@@ -410,6 +411,21 @@ function afterPaidWork(error: unknown, what: string): ApiError {
 }
 
 /**
+ * The last step failed while the findings are stored, for a reason that has
+ * nothing to do with the findings themselves (the provider was unreachable,
+ * overloaded or too slow). Reported as passing trouble: the caller keeps the
+ * findings, and the next attempt repeats only this cheap step.
+ */
+function finishLater(error: unknown, area: AreaRef): ApiError {
+  const mapped = toApiError(error, "");
+  return new ApiError(
+    mapped.code === "rate_limited" ? "rate_limited" : "upstream_error",
+    `The AI provider had trouble while the findings for ${area.name} were being turned into a score. The research itself is saved, so trying again repeats only that last step.`,
+    mapped.code === "rate_limited" ? mapped.retryAfterSeconds : undefined,
+  );
+}
+
+/**
  * Send a request that follows paid work. Passing trouble at the provider is
  * waited out while there is time, because giving up would throw that work away.
  */
@@ -592,8 +608,10 @@ export async function researchAreaSafety(area: AreaRef, deps: ResearchDeps = {})
       assertCompleted(extractionMessage, what);
       extraction = parseExtraction(extractionMessage);
     } catch (error) {
-      // With the findings stored, trying again is cheap. Without, it would mean paying for the research again.
-      throw keptForRetry ? toApiError(error, what) : afterPaidWork(error, what);
+      // Without stored findings, trying again would mean paying for the research again.
+      if (!keptForRetry) throw afterPaidWork(error, what);
+      // With them it is cheap, as long as the failure does not come from the findings themselves.
+      throw isPassingTrouble(error) || isTimeout(error) ? finishLater(error, area) : toApiError(error, what);
     }
 
     const usage = addUsage(deps.savedMemo ? emptyUsage() : findings.usage, extractionMessage);

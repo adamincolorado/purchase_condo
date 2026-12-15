@@ -73,21 +73,37 @@ export function paidCallsBlockedReason(
   );
 }
 
-function limitReached(kind: BudgetKind): string {
+/** Why a paid call is refused, and in how many seconds the reason lifts by itself (absent: it does not). */
+export interface Refusal {
+  reason: string;
+  retryAfterSeconds?: number;
+}
+
+function refuse(refusal: Refusal): ApiError {
+  return new ApiError("not_configured", refusal.reason, refusal.retryAfterSeconds);
+}
+
+function limitReached(kind: BudgetKind, now: Date): Refusal {
   const { what, env } = LABEL[kind];
-  return `Today's limit of ${limitFor(kind)} ${what} has been reached. It resets at midnight UTC; raise ${env} to allow more.`;
+  const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  return {
+    reason: `Today's limit of ${limitFor(kind)} ${what} has been reached. It resets at midnight UTC; raise ${env} to allow more.`,
+    retryAfterSeconds: Math.max(1, Math.ceil((midnight - now.getTime()) / 1000)),
+  };
 }
 
 /** Why paid calls of this kind are paused after repeated failures, or null. */
-async function pausedReason(kind: BudgetKind, store: Store, now: Date): Promise<string | null> {
+async function paused(kind: BudgetKind, store: Store, now: Date): Promise<Refusal | null> {
   const pause = await store.get<Pause>(pauseKey(kind));
   if (!pause || typeof pause.until !== "number" || pause.until <= now.getTime()) return null;
   const minutes = Math.max(1, Math.ceil((pause.until - now.getTime()) / 60_000));
   const last = typeof pause.message === "string" && pause.message ? ` The last failure: ${pause.message}` : "";
-  return (
-    `${LABEL[kind].activity} is paused for about ${minutes} more ${minutes === 1 ? "minute" : "minutes"} because ${FAILURES_BEFORE_PAUSE} attempts in a row failed, and a failed attempt can still cost money.` +
-    `${last} It resumes by itself; if the cause needs fixing, fix it first.`
-  );
+  return {
+    reason:
+      `${LABEL[kind].activity} is paused for about ${minutes} more ${minutes === 1 ? "minute" : "minutes"} because ${FAILURES_BEFORE_PAUSE} attempts in a row failed, and a failed attempt can still cost money.` +
+      `${last} It resumes by itself; if the cause needs fixing, fix it first.`,
+    retryAfterSeconds: Math.max(1, Math.ceil((pause.until - now.getTime()) / 1000)),
+  };
 }
 
 /**
@@ -99,22 +115,27 @@ export async function assertPaidCallsAllowed(kind: BudgetKind, now: Date = new D
   const store = getStore();
   const blocked = paidCallsBlockedReason(getConfig(), store);
   if (blocked) throw new ApiError("not_configured", blocked);
-  const paused = await pausedReason(kind, store, now);
-  if (paused) throw new ApiError("not_configured", paused);
+  const pause = await paused(kind, store, now);
+  if (pause) throw refuse(pause);
 }
 
 /**
  * Why a new paid call of this kind would be refused right now (switched off,
  * paused after failures, or the day's ceiling reached), or null. Counts nothing.
  */
-export async function paidCallRefusalReason(kind: BudgetKind, now: Date = new Date()): Promise<string | null> {
+export async function paidCallRefusal(kind: BudgetKind, now: Date = new Date()): Promise<Refusal | null> {
   const store = getStore();
   const blocked = paidCallsBlockedReason(getConfig(), store);
-  if (blocked) return blocked;
-  const paused = await pausedReason(kind, store, now);
-  if (paused) return paused;
+  if (blocked) return { reason: blocked };
+  const pause = await paused(kind, store, now);
+  if (pause) return pause;
   const used = await store.get<number>(counterKey(kind, now));
-  return typeof used === "number" && used >= limitFor(kind) ? limitReached(kind) : null;
+  return typeof used === "number" && used >= limitFor(kind) ? limitReached(kind, now) : null;
+}
+
+/** The reason alone; see `paidCallRefusal`. */
+export async function paidCallRefusalReason(kind: BudgetKind, now: Date = new Date()): Promise<string | null> {
+  return (await paidCallRefusal(kind, now))?.reason ?? null;
 }
 
 /**
@@ -123,8 +144,8 @@ export async function paidCallRefusalReason(kind: BudgetKind, now: Date = new Da
  * the counting.
  */
 export async function assertBudgetLeft(kind: BudgetKind, now: Date = new Date()): Promise<void> {
-  const reason = await paidCallRefusalReason(kind, now);
-  if (reason) throw new ApiError("not_configured", reason);
+  const refusal = await paidCallRefusal(kind, now);
+  if (refusal) throw refuse(refusal);
 }
 
 /**
@@ -133,7 +154,8 @@ export async function assertBudgetLeft(kind: BudgetKind, now: Date = new Date())
  * the model request.
  *
  * Every refusal uses `not_configured`, which makes the browser stop its queue
- * and show the message instead of retrying each property in turn.
+ * and show the message instead of retrying each property in turn. A refusal
+ * that lifts by itself says when, so the page can look again then.
  */
 export async function reserveDailyBudget(kind: BudgetKind, now: Date = new Date()): Promise<void> {
   await assertPaidCallsAllowed(kind, now);
@@ -149,7 +171,7 @@ export async function reserveDailyBudget(kind: BudgetKind, now: Date = new Date(
       "The results store could not be reached, so today's AI usage cannot be counted and paid calls are paused. Try again in a few minutes.",
     );
   }
-  if (used > limitFor(kind)) throw new ApiError("not_configured", limitReached(kind));
+  if (used > limitFor(kind)) throw refuse(limitReached(kind, now));
 }
 
 /** A paid call of this kind worked: whatever failed before it was not a pattern. */

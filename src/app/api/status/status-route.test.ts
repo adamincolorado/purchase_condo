@@ -193,6 +193,9 @@ describe("GET /api/status: a pause or a used-up allowance for analyses", () => {
     expect(body.ai.blockedReason).toMatch(/Property analysis is paused/);
     expect(body.ai.blockedReason).toContain("3 attempts in a row");
     expect(body.ai.blockedReason).toContain("The model ran out of room.");
+    // The pause lifts by itself; the page is told when to ask again.
+    expect(body.ai.recheckAfterSeconds).toBeGreaterThan(9 * 60);
+    expect(body.ai.recheckAfterSeconds).toBeLessThanOrEqual(10 * 60);
   });
 
   it("does not report a pause that is below the threshold", async () => {
@@ -215,13 +218,18 @@ describe("GET /api/status: a pause or a used-up allowance for analyses", () => {
     const { body } = await status();
     expect(body.ai.blockedReason).toMatch(/Today's limit of 1 property analyses has been reached/);
     expect(body.ai.blockedReason).toContain("MAX_ANALYSES_PER_DAY");
+    // Until midnight UTC.
+    expect(body.ai.recheckAfterSeconds).toBeGreaterThan(0);
+    expect(body.ai.recheckAfterSeconds).toBeLessThanOrEqual(24 * 3600);
   });
 
-  it("puts a missing store ahead of a pause", async () => {
+  it("puts a missing store ahead of a pause, and gives no time for it: it does not lift by itself", async () => {
     vi.stubEnv("VERCEL", "1");
     realKeys();
     await failThreeTimes();
-    expect((await status()).body.ai.blockedReason).toMatch(/switched off/);
+    const { body } = await status();
+    expect(body.ai.blockedReason).toMatch(/switched off/);
+    expect(body.ai.recheckAfterSeconds).toBeNull();
   });
 
   it("stays null in demo mode (no RAPIDAPI_KEY), even when paused or used up", async () => {
@@ -348,8 +356,9 @@ describe("GET /api/status: secrets", () => {
     const { body } = await status();
     expect(typeof body.ai.configured).toBe("boolean");
     expect(typeof body.auth.enabled).toBe("boolean");
-    expect(Object.keys(body.ai).sort()).toEqual(["blockedReason", "configured", "model"]);
+    expect(Object.keys(body.ai).sort()).toEqual(["blockedReason", "configured", "model", "recheckAfterSeconds"]);
     expect(body.ai.blockedReason).toBeNull();
+    expect(body.ai.recheckAfterSeconds).toBeNull();
     expect(Object.keys(body.auth)).toEqual(["enabled"]);
   });
 });

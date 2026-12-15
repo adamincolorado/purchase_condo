@@ -424,7 +424,7 @@ describe("assessArea: saved research findings", () => {
     expect(await dailyBudgetUsed("safety")).toBe(1);
   });
 
-  it("needs only 30 seconds when findings are saved, where research needs 100", async () => {
+  it("needs only 45 seconds when findings are saved, where research needs 100", async () => {
     const deadlineAt = Date.now() + 60_000;
     const refused = await assessArea(area, { deadlineAt }).catch((e) => e);
     expect(refused).toMatchObject({ code: "rate_limited" });
@@ -436,11 +436,13 @@ describe("assessArea: saved research findings", () => {
     expect(research).toHaveBeenCalledTimes(1);
   });
 
-  it("still refuses saved findings when even 30 seconds are not left", async () => {
+  it("still refuses saved findings when even 45 seconds are not left", async () => {
     await store.set(memoKey, memoFor());
-    const error = await assessArea(area, { deadlineAt: Date.now() + 20_000 }).catch((e) => e);
+    const error = await assessArea(area, { deadlineAt: Date.now() + 40_000 }).catch((e) => e);
     expect(error).toMatchObject({ code: "rate_limited" });
     expect(research).not.toHaveBeenCalled();
+    // Refusing costs nothing and leaves the findings for an attempt with more time.
+    expect(await store.get(memoKey)).not.toBeNull();
   });
 
   it("gives the research a saveMemo that stores the findings under the area's memo key and resolves true", async () => {
@@ -504,6 +506,62 @@ describe("assessArea: saved research findings", () => {
     research.mockRejectedValueOnce(new ApiError(code, "The model ran out of room."));
     const result = await assessArea(area);
     expect(result.assessment.method).toBe("unavailable");
+    expect(await store.get(memoKey)).toBeNull();
+  });
+});
+
+describe("assessArea: a fresh look and saved findings", () => {
+  const memoKey = keys.safetyMemo(area.key);
+  const shown = "2026-03-09T08:00:00.000Z";
+
+  it("never reuses the findings behind the assessment it replaces: it researches anew and counts the run", async () => {
+    // They can linger when the store hiccuped while tidying up after that assessment.
+    await store.set(keys.safety(area.key), unsigned({ score: 61, assessedAt: shown }));
+    for (const researchedAt of [shown, "2026-03-09T07:59:00.000Z"]) {
+      research.mockClear();
+      await store.set(keys.safety(area.key), unsigned({ score: 61, assessedAt: shown }));
+      await store.set(memoKey, memoFor(area, { researchedAt }));
+      const before = await dailyBudgetUsed("safety");
+      await assessArea(area, { refresh: true, replaces: shown });
+      expect(research).toHaveBeenCalledWith(area, expect.objectContaining({ savedMemo: null }));
+      expect(await dailyBudgetUsed("safety")).toBe(before + 1);
+    }
+  });
+
+  it("does the same when the caller does not say which assessment it has", async () => {
+    await store.set(keys.safety(area.key), unsigned({ score: 61, assessedAt: shown }));
+    await store.set(memoKey, memoFor(area, { researchedAt: shown }));
+    await assessArea(area, { refresh: true });
+    expect(research).toHaveBeenCalledWith(area, expect.objectContaining({ savedMemo: null }));
+  });
+
+  it("reuses findings gathered since: an earlier fresh look that only failed at the last step", async () => {
+    await store.set(keys.safety(area.key), unsigned({ score: 61, assessedAt: shown }));
+    const newer = memoFor(area, { researchedAt: "2026-03-09T08:05:00.000Z" });
+    await store.set(memoKey, newer);
+    const before = await dailyBudgetUsed("safety");
+    await assessArea(area, { refresh: true, replaces: shown });
+    expect(research).toHaveBeenCalledWith(area, expect.objectContaining({ savedMemo: newer }));
+    expect(await dailyBudgetUsed("safety")).toBe(before);
+  });
+
+  it("keeps the findings and the earlier assessment when the last step hits passing trouble", async () => {
+    const good = unsigned({ score: 61, assessedAt: shown });
+    await store.set(keys.safety(area.key), good);
+    const found = memoFor(area, { researchedAt: "2026-03-09T08:05:00.000Z" });
+    research.mockImplementationOnce(async (_area, deps) => {
+      await deps?.saveMemo?.(found);
+      throw new ApiError("upstream_error", "The AI provider had trouble. The research itself is saved.");
+    });
+    await expect(assessArea(area, { refresh: true, replaces: shown })).rejects.toMatchObject({ code: "upstream_error" });
+    expect(await store.get(memoKey)).toEqual(found);
+    expect(await store.get(keys.safety(area.key))).toEqual(good);
+    // The retry finishes from the saved findings without another research run.
+    const before = await dailyBudgetUsed("safety");
+    const result = await assessArea(area, { refresh: true, replaces: shown });
+    expect(research).toHaveBeenLastCalledWith(area, expect.objectContaining({ savedMemo: found }));
+    expect(await dailyBudgetUsed("safety")).toBe(before);
+    expect(result.cached).toBe(false);
     expect(await store.get(memoKey)).toBeNull();
   });
 });

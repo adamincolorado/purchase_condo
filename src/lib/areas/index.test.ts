@@ -282,6 +282,55 @@ describe("resolveAreas: the caller's deadline", () => {
       await vi.waitFor(async () => expect(await store.get(keys.area(41.7245, -81.2457))).not.toBeNull());
     });
 
+    it("hands the wait for a late answer to the caller's after-response hook, so the platform keeps the function alive for it", async () => {
+      const release = slowGeocoder(censusReply);
+      const tasks: (() => Promise<unknown>)[] = [];
+      const first = await resolveAreas([point("a")], { deadlineAt: Date.now() + 40, afterResponse: (task) => tasks.push(task) });
+      expect(first.results.a.area.kind).toBe("postal_city");
+      expect(tasks).toHaveLength(1);
+
+      // The hook runs the task once the response is out; it settles when the late answer is stored.
+      const finished = tasks[0]();
+      release();
+      await expect(finished).resolves.toBe(true);
+      expect(await store.get(keys.area(41.7245, -81.2457))).toMatchObject({ area: { key: "oh|lake|painesville-city" } });
+    });
+
+    it("still answers, and still keeps the late answer, when the hook itself throws", async () => {
+      const release = slowGeocoder(censusReply);
+      const first = await resolveAreas([point("a")], {
+        deadlineAt: Date.now() + 40,
+        afterResponse: () => {
+          throw new Error("called outside a request");
+        },
+      });
+      expect(first.results.a.area.kind).toBe("postal_city");
+      release();
+      await vi.waitFor(async () => expect(await store.get(keys.area(41.7245, -81.2457))).not.toBeNull());
+    });
+
+    it("gives the hook nothing to do when every lookup answered in time", async () => {
+      respondWith(censusBody({ places: [PAINESVILLE_CITY] }));
+      const afterResponse = vi.fn();
+      await resolveAreas([point("a")], { deadlineAt: Date.now() + 5_000, afterResponse });
+      expect(afterResponse).not.toHaveBeenCalled();
+    });
+
+    it("gives the hook a task that never rejects, even when the late lookup throws", async () => {
+      let fail!: () => void;
+      const gate = new Promise<void>((resolve) => (fail = resolve));
+      fetchMock.mockImplementation(async () => {
+        await gate;
+        throw new TypeError("fetch failed");
+      });
+      const tasks: (() => Promise<unknown>)[] = [];
+      await resolveAreas([point("a")], { deadlineAt: Date.now() + 40, afterResponse: (task) => tasks.push(task) });
+      const finished = tasks[0]();
+      fail();
+      await expect(finished).resolves.toBe(false);
+      expect(await store.get(keys.area(41.7245, -81.2457))).toBeNull();
+    });
+
     it("stores nothing when the late lookup failed", async () => {
       const release = slowGeocoder(() => new Response("server error", { status: 500 }));
       const first = await resolveAreas([point("a")], { deadlineAt: Date.now() + 40 });

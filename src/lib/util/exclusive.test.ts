@@ -326,8 +326,10 @@ describe("runExclusive", () => {
           pollMs: 1,
         }),
       ).rejects.toBe(failure);
-      const outcome = await getStore().get(keys.lockOutcome("analysis:fail"));
-      expect(outcome).toEqual({ holder: holderName, code: "ai_error", message: "boom", retryAfterSeconds: 7 });
+      const before = Date.now();
+      const outcome = await getStore().get<{ at: number }>(keys.lockOutcome("analysis:fail"));
+      expect(outcome).toEqual({ holder: holderName, at: expect.any(Number), code: "ai_error", message: "boom", retryAfterSeconds: 7 });
+      expect(Math.abs((outcome?.at ?? 0) - before)).toBeLessThan(5_000);
       expect(typeof holderName).toBe("string");
       expect(await lockIsHeld("analysis:fail")).toBe(false);
     });
@@ -390,9 +392,9 @@ describe("runExclusive", () => {
       expect(await lockIsHeld(what)).toBe(false);
     });
 
-    it("ignores a failure record from a holder it did not wait for", async () => {
+    it("ignores a failure record when it never had to wait, however recent the record", async () => {
       const what = "analysis:stale";
-      await getStore().set(keys.lockOutcome(what), { holder: "someone-else", code: "ai_error", message: "old" }, 120);
+      await getStore().set(keys.lockOutcome(what), { holder: "someone-else", at: Date.now() + 1_000, code: "ai_error", message: "old" }, 120);
       const work = vi.fn(async () => "paid");
       const result = await runExclusive({
         what,
@@ -406,8 +408,23 @@ describe("runExclusive", () => {
       expect(work).toHaveBeenCalledTimes(1);
     });
 
-    it("ignores a failure record from another holder than the one it waited for", async () => {
+    it("ignores a failure from before it started waiting, by a holder it did not see", async () => {
+      // For example the page's own retry a moment after a failure, while a third request holds the lock.
       const what = "analysis:other-record";
+      await getStore().set(keys.lockOutcome(what), { holder: "holder-b", at: Date.now() - 2_000, code: "ai_error", message: "not ours" }, 120);
+      await getStore().acquire(keys.lock(what), 60, "holder-a");
+      const work = vi.fn(async () => "paid");
+      const readResult = vi.fn(async () => null);
+      const waiting = runExclusive({ what, readResult, work, waitUntil: FAR_FUTURE(), busyMessage: "busy", pollMs: 5 });
+      await vi.waitFor(() => expect(readResult).toHaveBeenCalled());
+      await getStore().delete(keys.lock(what));
+      expect(await waiting).toEqual({ value: "paid", ranHere: true });
+      expect(work).toHaveBeenCalledTimes(1);
+    });
+
+    it("ignores an undated failure record from another holder than the one it waited for", async () => {
+      // The record format of an older deployment: only the holder's name can tie it to this request.
+      const what = "analysis:undated-record";
       await getStore().acquire(keys.lock(what), 60, "holder-a");
       const work = vi.fn(async () => "paid");
       const readResult = vi.fn(async () => null);
@@ -417,6 +434,53 @@ describe("runExclusive", () => {
       await getStore().delete(keys.lock(what));
       expect(await waiting).toEqual({ value: "paid", ranHere: true });
       expect(work).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports a failure recorded while it waited, even by a request it never saw holding the lock", async () => {
+      // The request it waited for ended, a third took the lock and failed between two looks.
+      const what = "analysis:third-party";
+      await getStore().acquire(keys.lock(what), 60, "holder-a");
+      const work = vi.fn(async () => "paid");
+      const readResult = vi.fn(async () => null);
+      const waiting = runExclusive({ what, readResult, work, waitUntil: FAR_FUTURE(), busyMessage: "busy", pollMs: 5 }).catch(
+        (e: unknown) => e,
+      );
+      await vi.waitFor(() => expect(readResult).toHaveBeenCalled());
+      await getStore().set(keys.lockOutcome(what), { holder: "holder-c", at: Date.now(), code: "ai_error", message: "third party failed" }, 120);
+      await getStore().delete(keys.lock(what));
+      const error = await waiting;
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({ code: "ai_error", message: "third party failed" });
+      expect(work).not.toHaveBeenCalled();
+    });
+
+    it("reports the holder's failure even when the holder let go before it could be identified", async () => {
+      const what = "analysis:gone-before-seen";
+      const store = getStore();
+      await store.acquire(keys.lock(what), 60, "holder-a");
+      // Between this request's refused attempt and its look at the lock, the holder fails and releases it.
+      const realGet = store.get.bind(store);
+      let holderEnded = false;
+      vi.spyOn(store, "get").mockImplementation(async (key: string) => {
+        if (key === keys.lock(what) && !holderEnded) {
+          holderEnded = true;
+          await store.set(keys.lockOutcome(what), { holder: "holder-a", at: Date.now(), code: "ai_error", message: "boom" }, 120);
+          await store.delete(keys.lock(what));
+        }
+        return realGet(key);
+      });
+      const work = vi.fn(async () => "paid");
+      const error = await runExclusive({
+        what,
+        readResult: async () => null,
+        work,
+        waitUntil: FAR_FUTURE(),
+        busyMessage: "busy",
+        pollMs: 1,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({ code: "ai_error", message: "boom" });
+      expect(work).not.toHaveBeenCalled();
     });
 
     it("prefers a stored result over the failure of the holder it waited for", async () => {

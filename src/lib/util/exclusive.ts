@@ -9,7 +9,8 @@
  *
  * A request that waited on another one also shares its failure: if the work
  * it was waiting for fails, it reports that failure instead of running (and
- * paying for) the same work straight away. A later request is unaffected.
+ * paying for) the same work straight away. A request that arrives after the
+ * failure is unaffected.
  *
  * Server-only.
  */
@@ -29,6 +30,8 @@ const OUTCOME_SECONDS = 120;
 /** How the request that held the lock failed. */
 interface FailedOutcome {
   holder: string;
+  /** When it failed (epoch milliseconds, by the failing instance's clock). */
+  at: number;
   code: ApiErrorCode;
   message: string;
   retryAfterSeconds?: number;
@@ -67,15 +70,17 @@ export interface ExclusiveResult<T> {
 }
 
 function describeFailure(holder: string, error: unknown): FailedOutcome {
+  const at = Date.now();
   if (error instanceof ApiError) {
     return {
       holder,
+      at,
       code: error.code,
       message: error.message,
       ...(error.retryAfterSeconds ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
     };
   }
-  return { holder, code: "internal", message: "The request that was already working on this failed unexpectedly. Try again." };
+  return { holder, at, code: "internal", message: "The request that was already working on this failed unexpectedly. Try again." };
 }
 
 export function runExclusive<T>(options: ExclusiveOptions<T>): Promise<ExclusiveResult<T>> {
@@ -85,20 +90,30 @@ export function runExclusive<T>(options: ExclusiveOptions<T>): Promise<Exclusive
     const outcomeKey = keys.lockOutcome(options.what);
     const pollMs = options.pollMs ?? POLL_MS;
     const holder = randomUUID();
-    /** The requests this one has waited for. */
+    /** The requests this one has seen holding the lock. */
     const waitedFor = new Set<string>();
+    /** When this request first found the lock taken; null while it has not had to wait. */
+    let waitingSince: number | null = null;
 
-    /** Throws the failure of a request this one waited for, if there is one. */
+    /**
+     * Throws the failure of a request this one waited for, if there is one:
+     * a holder it saw, or any failure recorded since it started waiting (the
+     * holder may have failed and let go before it could be seen, or another
+     * request may have held the lock in between).
+     */
     const failWithTheirs = async (): Promise<void> => {
-      if (waitedFor.size === 0) return;
+      if (waitingSince === null) return;
       const failed = await store.get<FailedOutcome>(outcomeKey);
-      if (failed && typeof failed.holder === "string" && waitedFor.has(failed.holder)) {
+      if (!failed || typeof failed.holder !== "string" || failed.holder === holder) return;
+      const sinceWaiting = typeof failed.at === "number" && failed.at >= waitingSince;
+      if (waitedFor.has(failed.holder) || sinceWaiting) {
         throw new ApiError(failed.code, failed.message, failed.retryAfterSeconds);
       }
     };
 
     for (;;) {
       let locked: boolean;
+      const refusedAt = Date.now();
       try {
         locked = await store.acquire(lockKey, LOCK_SECONDS, holder);
       } catch (error) {
@@ -129,6 +144,8 @@ export function runExclusive<T>(options: ExclusiveOptions<T>): Promise<Exclusive
         }
       }
 
+      // Taken at the moment the lock was refused, so a holder that fails before it can be identified still counts.
+      waitingSince ??= refusedAt;
       // Who holds it? Asked first, so that a holder failing right now is still recognized below.
       const current = await store.get<unknown>(lockKey);
       if (typeof current === "string") waitedFor.add(current);

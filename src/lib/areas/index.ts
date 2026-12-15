@@ -68,8 +68,11 @@ const TOO_SLOW: CensusResolution = { ok: false, reason: "the Census geocoder did
  * `deadlineAt` (epoch milliseconds) is the caller's own time limit: lookups
  * still unanswered by then fall back to the postal city instead of letting the
  * request run into the platform's limit and return nothing at all.
+ *
+ * `afterResponse` takes work that may finish once the answer has been sent (a
+ * serverless platform otherwise stops the function as soon as it responds).
  */
-export async function resolveAreas(points: AreaPoint[], options: { deadlineAt?: number } = {}): Promise<AreasResult> {
+export const resolveAreas: AreasModule["resolveAreas"] = async (points, options = {}): Promise<AreasResult> => {
   const results: Record<string, AreaResolution> = {};
   const failures = new Map<string, number>(); // reason -> listings
   const fail = (point: AreaPoint, reason: string) => {
@@ -119,8 +122,15 @@ export async function resolveAreas(points: AreaPoint[], options: { deadlineAt?: 
       if (resolution === TOO_SLOW) {
         // Too late for this response, but an answer that still arrives saves the
         // next search the lookup (and the listing a postal-city safety rating).
-        // Best effort: the platform may stop the function before it does.
-        void pending.then((late) => (late.ok ? remember(site, late) : false)).catch(() => false);
+        // Best effort either way: the platform decides how long the function lives.
+        const keepLateAnswer = () => pending.then((late) => (late.ok ? remember(site, late) : false)).catch(() => false);
+        try {
+          if (options.afterResponse) options.afterResponse(keepLateAnswer);
+          else void keepLateAnswer();
+        } catch {
+          // The hook is a nicety; never let it cost the caller its answer.
+          void keepLateAnswer();
+        }
       }
       return resolution;
     };
@@ -151,6 +161,6 @@ export async function resolveAreas(points: AreaPoint[], options: { deadlineAt?: 
     );
   }
   return { results, warnings };
-}
+};
 
 export const areasModule: AreasModule = { resolveAreas };

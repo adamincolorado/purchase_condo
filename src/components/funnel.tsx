@@ -2,6 +2,7 @@
 
 import type { PipelineActions } from "../hooks/pipeline";
 import type { Derived, PipelineState, StageInfo } from "../hooks/pipeline-store";
+import { needsSafetyRetry } from "../lib/ui/derive";
 import { num, plural } from "../lib/ui/format";
 import { STAGE_META, type ReasonStage } from "../lib/ui/theme";
 import { CheckIcon, AlertIcon, Spinner, StopIcon } from "./icons";
@@ -43,8 +44,9 @@ export function buildFunnelCells(state: PipelineState, d: Derived, actions: Pick
   const started = search.phase !== "idle";
   const runs = Object.values(state.safetyRuns);
   const safetyActive = runs.filter((r) => r.state === "queued" || r.state === "running").length;
-  const safetyFailed = runs.filter((r) => r.state === "failed" || r.state === "stopped").length;
-  const safetyDone = runs.filter((r) => r.state === "done").length;
+  const safetyFailed = runs.filter(needsSafetyRetry).length;
+  // An area whose fresh look failed still has its earlier assessment.
+  const safetyDone = runs.filter((r) => r.state === "done" || (r.state === "failed" && r.ownRetry)).length;
   const unassessable = Object.values(state.safety).filter((a) => a.score === null).length;
 
   // Found

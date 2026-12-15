@@ -4,13 +4,18 @@ import type { AnalysisInput } from "@/lib/modules";
 import type { AnalyzeResponse } from "@/lib/api/contracts";
 import { loadListingDetails } from "@/lib/listings";
 import { resetSigningSecretForTests, SIG, withSignature } from "@/lib/signing";
+import { reserveDailyBudget } from "@/lib/budget";
 import { getStore, keys, setStoreForTests, Store } from "@/lib/store";
 import { MemoryBackend } from "@/lib/store/memory";
 import { clearAppEnv, makeListing, makeMarketContext } from "@/lib/testing/factories";
 import type { Listing, PropertyAnalysis, SearchListing } from "@/lib/types";
 import { POST } from "./route";
 
-vi.mock("@/lib/analysis", () => ({ analyzeProperty: vi.fn() }));
+// The model step is faked; the free pre-check (`assertAnalysisCanStart`) is the real one.
+vi.mock("@/lib/analysis", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/analysis")>()),
+  analyzeProperty: vi.fn(),
+}));
 vi.mock("@/lib/listings", () => ({ loadListingDetails: vi.fn() }));
 const analyze = vi.mocked(analyzeProperty);
 const loadDetails = vi.mocked(loadListingDetails);
@@ -147,5 +152,30 @@ describe("POST /api/analyze: the stored analysis", () => {
     const stale = (await (await post(item, { force: true, replaces: first.analysis.analyzedAt })).json()) as AnalyzeResponse;
     expect(stale.cached).toBe(true);
     expect(analyze).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("POST /api/analyze: an analysis that would be refused anyway", () => {
+  it("is refused before the listing source is asked for details when the day's allowance is used up", async () => {
+    vi.stubEnv("MAX_ANALYSES_PER_DAY", "1");
+    await reserveDailyBudget("analysis");
+    const response = await post(trimmedListing());
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    const body = (await response.json()) as { error: { code: string; message: string; retryAfterSeconds?: number } };
+    expect(body.error.code).toBe("not_configured");
+    expect(body.error.message).toMatch(/Today's limit/);
+    // The page is told when the allowance resets, so it can look again by itself.
+    expect(body.error.retryAfterSeconds).toBeGreaterThan(0);
+    expect(loadDetails).not.toHaveBeenCalled();
+    expect(analyze).not.toHaveBeenCalled();
+  });
+
+  it("is refused before the listing source is asked for details when no AI key is configured", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    const response = await post(signed());
+    const body = (await response.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("not_configured");
+    expect(loadDetails).not.toHaveBeenCalled();
+    expect(analyze).not.toHaveBeenCalled();
   });
 });

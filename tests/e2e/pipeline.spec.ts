@@ -172,6 +172,10 @@ test("a failed research again keeps the earlier score, and Retry researches agai
   // The assessment from before stays, next to the failure and its Retry button.
   await expect(row).toContainText("The research failed.");
   await expect(row).toContainText("Not researched");
+  // The failed attempt may have been charged: the summary strip does not offer to repeat it in bulk.
+  const safetyCell = page.locator('[data-stage="safety"]');
+  await expect(safetyCell).toHaveAttribute("data-state", "done");
+  await expect(safetyCell.getByRole("button", { name: "Retry" })).toHaveCount(0);
   await row.getByRole("button", { name: "Retry" }).click();
 
   await expect(row.getByTitle("Grade B")).toBeVisible();
@@ -391,6 +395,38 @@ test("the AI-not-configured banner shows the server's own message", async ({ pag
     ),
   });
   await expect(page.getByRole("alert").filter({ hasText: "The daily analysis limit is reached." })).toBeVisible();
+});
+
+test("a search while analyses are paused starts nothing when the pause ends, until asked", async ({ page }: { page: Page }) => {
+  const paused: AppStatus = {
+    ...LIVE_STATUS,
+    ai: { ...LIVE_STATUS.ai, blockedReason: "Property analysis is paused for about 9 more minutes because 3 attempts in a row failed.", recheckAfterSeconds: null },
+  };
+  let status = paused;
+  const api = await run(page, { status: () => status });
+  const banner = page.getByRole("alert").filter({ hasText: "AI analysis is unavailable right now" });
+  await expect(banner).toContainText("paused for about 9 more minutes");
+  await settle(page);
+  await expect(funnel(page, "eligible")).toHaveText("8");
+  expect(api.analyzeRequests).toHaveLength(0);
+
+  const guard = page.getByTestId("money-guard");
+  await expect(guard).toContainText("AI analysis is unavailable right now");
+  const button = guard.getByRole("button", { name: "Analyze 8 more properties" });
+  await expect(button).toBeDisabled();
+
+  // The pause has ended: the page learns it, and still waits to be asked.
+  status = LIVE_STATUS;
+  await banner.getByRole("button", { name: "Check again" }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(button).toBeEnabled();
+  await expect(guard).toContainText("start only when you ask");
+  await page.waitForTimeout(500);
+  expect(api.analyzeRequests).toHaveLength(0);
+
+  await button.click();
+  await expect(funnel(page, "analyzed")).toHaveText("8");
+  expect(api.analyzeRequests).toHaveLength(8);
 });
 
 test("every filter control is reachable at a short viewport", async ({ page }: { page: Page }) => {

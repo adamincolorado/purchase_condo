@@ -25,7 +25,8 @@ export interface MockError {
 }
 
 export interface MockOptions {
-  status?: AppStatus;
+  /** What /api/status answers; a function is asked on every request, so a test can change the answer. */
+  status?: AppStatus | (() => AppStatus);
   /** Analyses the server already has cached, by listing id. */
   cachedAnalyses?: string[];
   /** Errors returned by /api/analyze, consumed in order, per listing id. */
@@ -85,7 +86,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
 
     switch (path) {
       case "status":
-        return json(route, options.status ?? FIXTURE_STATUS_DEMO);
+        return json(route, (typeof options.status === "function" ? options.status() : options.status) ?? FIXTURE_STATUS_DEMO);
       case "search":
         await wait(d.search);
         if (options.searchError) return json(route, errorBody(options.searchError), options.searchError.status);

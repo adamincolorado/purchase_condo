@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/server";
-import { dailyBudgetUsed } from "../budget";
+import { dailyBudgetUsed, reserveDailyBudget } from "../budget";
 import type { AnalysisInput } from "../modules";
 import { MemoryBackend } from "../store/memory";
 import { setStoreForTests, Store } from "../store";
 import { clearAppEnv, makeAreaRef, makeListing, makeMarketContext } from "../testing/factories";
 import type { PropertyAnalysis } from "../types";
 import { analyzeWithClaude } from "./claude";
-import { analyzeProperty } from "./index";
+import { analyzeProperty, assertAnalysisCanStart } from "./index";
 
 vi.mock("./claude", () => ({ analyzeWithClaude: vi.fn() }));
 const claude = vi.mocked(analyzeWithClaude);
@@ -150,9 +150,13 @@ describe("analyzeProperty: the pause after repeated failures", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
   });
 
+  /** Fails the way the real module does once the model request has gone out: the spend guard ran first. */
   async function failTimes(count: number, code: "ai_error" | "ai_refused" | "upstream_error" = "ai_error") {
     for (let i = 0; i < count; i++) {
-      claude.mockRejectedValueOnce(new ApiError(code, "The model ran out of room."));
+      claude.mockImplementationOnce(async (_input, deps) => {
+        await deps?.beforeModelCall?.();
+        throw new ApiError(code, "The model ran out of room.");
+      });
       await expect(analyzeProperty(input("realtor"))).rejects.toMatchObject({ code });
     }
   }
@@ -191,5 +195,42 @@ describe("analyzeProperty: the pause after repeated failures", () => {
   it("does not pause demo listings", async () => {
     await failTimes(3);
     expect((await analyzeProperty(input("sample"))).method).toBe("sample");
+  });
+
+  it("does not count a failure from before the model request went out: nothing can have been charged", async () => {
+    for (let i = 0; i < 5; i++) {
+      // For example the photo loader failing: the spend guard never ran.
+      claude.mockRejectedValueOnce(new ApiError("ai_error", "Could not analyze this listing: photos broke."));
+      await expect(analyzeProperty(input("realtor"))).rejects.toMatchObject({ code: "ai_error" });
+    }
+    expect(await analyzeProperty(input("realtor"))).toBe(fakeResult);
+    expect(await dailyBudgetUsed("analysis")).toBe(0);
+  });
+});
+
+describe("assertAnalysisCanStart", () => {
+  it("lets demo listings through without an AI key", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    await expect(assertAnalysisCanStart({ source: "sample" })).resolves.toBeUndefined();
+  });
+
+  it("refuses a real listing without an AI key", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    await expect(assertAnalysisCanStart({ source: "realtor" })).rejects.toMatchObject({ code: "not_configured" });
+  });
+
+  it("refuses a real listing when the day's allowance is used up, saying when it resets, and counts nothing", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-dummy-key");
+    vi.stubEnv("MAX_ANALYSES_PER_DAY", "1");
+    await expect(assertAnalysisCanStart({ source: "realtor" })).resolves.toBeUndefined();
+    expect(await dailyBudgetUsed("analysis")).toBe(0);
+    await reserveDailyBudget("analysis");
+    const error = await assertAnalysisCanStart({ source: "realtor" }).catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.code).toBe("not_configured");
+    expect(error.message).toMatch(/Today's limit/);
+    expect(error.retryAfterSeconds).toBeGreaterThan(0);
+    expect(error.retryAfterSeconds).toBeLessThanOrEqual(24 * 3600);
+    expect(await dailyBudgetUsed("analysis")).toBe(1);
   });
 });

@@ -1,4 +1,4 @@
-import { analyzeProperty } from "@/lib/analysis";
+import { analyzeProperty, assertAnalysisCanStart } from "@/lib/analysis";
 import { isReusableAnalysis } from "@/lib/analysis/stored";
 import { analyzeRequestSchema, type AnalyzeRequest, type AnalyzeResponse } from "@/lib/api/contracts";
 import { ApiError, ok, parseBody, route, STALE_DATA_MESSAGE } from "@/lib/api/server";
@@ -85,6 +85,8 @@ export const POST = route("analyze", async (request: Request) => {
   const analyze = async (): Promise<PropertyAnalysis> => {
     // After a long wait for another request there may be too little time left to finish.
     if (deadlineAt - Date.now() < MIN_ANALYSIS_MS) throw new ApiError("rate_limited", BUSY, 5);
+    // No point asking the listing source for details when the analysis would be refused anyway.
+    await assertAnalysisCanStart(listing);
     const enriched = await withTimeoutFallback(loadListingDetails(listing), DETAILS_TIMEOUT_MS, listing);
     // The search sent a cut-down copy of this listing (short description, few
     // photos). An analysis is kept for a year, so it waits for the whole thing.

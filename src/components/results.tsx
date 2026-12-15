@@ -83,7 +83,9 @@ export function ResultsSection({
               <p className="max-w-sm text-xs text-ink-soft">
                 {autoCapped
                   ? `Automatic analysis stops after ${plural(limit, "property", "properties")} per run, because each analysis costs money.`
-                  : "Properties that became eligible after you started or changed a filter are not analyzed automatically."}
+                  : state.aiBlocked
+                    ? "AI analysis is unavailable right now. Once it is back, these properties are analyzed only when you ask."
+                    : "These properties have not been analyzed. Each analysis costs money, so the rest start only when you ask."}
               </p>
               <button type="button" className="btn btn-primary" onClick={actions.analyzeMore} disabled={!!state.aiBlocked}>
                 <SearchIcon size={14} />

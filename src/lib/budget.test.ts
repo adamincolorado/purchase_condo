@@ -8,6 +8,7 @@ import {
   FAILURES_BEFORE_PAUSE,
   noteAiFailure,
   noteAiSuccess,
+  paidCallRefusal,
   paidCallRefusalReason,
   paidCallsBlockedReason,
   reserveDailyBudget,
@@ -316,5 +317,60 @@ describe("assertBudgetLeft and paidCallRefusalReason", () => {
   it("is refused while paused even when there is room", async () => {
     for (let i = 0; i < 3; i++) await noteAiFailure("safety", new ApiError("ai_error", "x"), DAY);
     await expect(assertBudgetLeft("safety", DAY)).rejects.toMatchObject({ code: "not_configured", message: expect.stringMatching(/paused/) });
+  });
+});
+
+describe("when a refusal lifts by itself", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const MINUTE = 60_000;
+  const pause = async () => {
+    for (let i = 0; i < 3; i++) await noteAiFailure("analysis", new ApiError("ai_error", "x"), DAY);
+  };
+
+  it("a pause says how many seconds are left, on every way of asking", async () => {
+    await pause();
+    const later = new Date(DAY.getTime() + 4 * MINUTE);
+    expect(await paidCallRefusal("analysis", DAY)).toMatchObject({ retryAfterSeconds: 600 });
+    expect(await paidCallRefusal("analysis", later)).toMatchObject({ retryAfterSeconds: 360 });
+    for (const ask of [assertPaidCallsAllowed, assertBudgetLeft, reserveDailyBudget]) {
+      const error = await ask("analysis", later).catch((e) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error.code).toBe("not_configured");
+      expect(error.retryAfterSeconds).toBe(360);
+    }
+  });
+
+  it("a used-up daily allowance says how long until midnight UTC", async () => {
+    vi.stubEnv("MAX_ANALYSES_PER_DAY", "1");
+    await reserveDailyBudget("analysis", DAY);
+    // DAY is 10:00 UTC: fourteen hours to go.
+    expect(await paidCallRefusal("analysis", DAY)).toMatchObject({ retryAfterSeconds: 14 * 3600 });
+    const refused = await reserveDailyBudget("analysis", DAY).catch((e) => e);
+    expect(refused.retryAfterSeconds).toBe(14 * 3600);
+    const asked = await assertBudgetLeft("analysis", DAY).catch((e) => e);
+    expect(asked.retryAfterSeconds).toBe(14 * 3600);
+    const lastSecond = new Date("2026-03-10T23:59:59.500Z");
+    expect((await paidCallRefusal("analysis", lastSecond))?.retryAfterSeconds).toBe(1);
+  });
+
+  it("a deployment with nowhere to save results gives no time: it needs fixing", async () => {
+    vi.stubEnv("VERCEL", "1");
+    const refusal = await paidCallRefusal("analysis", DAY);
+    expect(refusal?.reason).toMatch(/switched off/);
+    expect(refusal).not.toHaveProperty("retryAfterSeconds");
+    const error = await assertBudgetLeft("analysis", DAY).catch((e) => e);
+    expect(error.retryAfterSeconds).toBeUndefined();
+  });
+
+  it("is null when nothing is refused, and the reason alone matches", async () => {
+    expect(await paidCallRefusal("analysis", DAY)).toBeNull();
+    await pause();
+    expect(await paidCallRefusalReason("analysis", DAY)).toBe((await paidCallRefusal("analysis", DAY))?.reason);
   });
 });

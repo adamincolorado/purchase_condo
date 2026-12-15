@@ -125,6 +125,8 @@ export interface AreasModule {
     options?: {
       /** Epoch milliseconds after which unanswered lookups fall back to the postal city. */
       deadlineAt?: number;
+      /** Runs `task` once the response has been sent, keeping the function alive for it where the platform allows. */
+      afterResponse?: (task: () => Promise<unknown>) => void;
     },
   ): Promise<AreasResult>;
 }

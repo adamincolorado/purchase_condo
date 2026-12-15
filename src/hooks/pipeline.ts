@@ -6,7 +6,7 @@
 import { api, ApiClientError } from "../lib/api/client";
 import { AREAS_BATCH_SIZE, ANALYSES_LOOKUP_MAX, GEO_BATCH_SIZE, type SearchResponse } from "../lib/api/contracts";
 import { chunk, mapLimit, sleep } from "../lib/util/async";
-import { byAnalysisPriority, isEligible, type AnalysisJob } from "../lib/ui/derive";
+import { byAnalysisPriority, isEligible, needsSafetyRetry, type AnalysisJob } from "../lib/ui/derive";
 import { cacheAnalysis, loadCachedAnalyses, saveOverrides, saveParams, saveSettings } from "../lib/ui/storage";
 import type {
   FilterSettings,
@@ -68,6 +68,8 @@ const RETRY_FREE_CALL: readonly string[] = ["network", "upstream_error", "intern
  * automatically, because the failed attempt may already have been billed.
  */
 const RETRY_PAID_CALL: readonly string[] = ["network", "upstream_error"];
+/** Failures after which the paid work may already have been charged. */
+const MAY_BE_CHARGED: readonly string[] = ["ai_error", "ai_refused", "internal"];
 
 /** One automatic retry for the failure codes in `codes`. */
 async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal, codes: readonly string[] = RETRY_FREE_CALL): Promise<T> {
@@ -87,6 +89,8 @@ export function createPipeline(): Pipeline {
   const store = createStore<PipelineState>(initialState());
   let controller = new AbortController();
   let statusController: AbortController | null = null;
+  /** Looks at the status again once a block that lifts by itself (a pause, the daily allowance) should be over. */
+  let recheckTimer: ReturnType<typeof setTimeout> | null = null;
   /** Analyses in flight, each with the signal of the run that started it. */
   const inflight = new Map<string, AbortSignal>();
   const safetyQueue: string[] = [];
@@ -135,6 +139,19 @@ export function createPipeline(): Pipeline {
 
   // ---- status ---------------------------------------------------------------
 
+  /** Ask the server again in `seconds` whether AI calls are still blocked; null or 0 cancels a pending check. */
+  function recheckLater(seconds: number | null | undefined): void {
+    if (recheckTimer) clearTimeout(recheckTimer);
+    recheckTimer = null;
+    if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return;
+    // A little late on purpose, and within what a timer can hold (the daily allowance can be most of a day away).
+    const ms = Math.min((seconds + 2) * 1000, 2_000_000_000);
+    recheckTimer = setTimeout(() => {
+      recheckTimer = null;
+      if (get().aiBlocked) void loadStatus();
+    }, ms);
+  }
+
   async function loadStatus(): Promise<void> {
     statusController?.abort();
     const ctl = new AbortController();
@@ -150,6 +167,7 @@ export function createPipeline(): Pipeline {
         // The server says up front when paid AI calls are switched off; otherwise a working key clears an old block.
         aiBlocked: data.ai.blockedReason ?? (data.ai.configured ? null : s.aiBlocked),
       }));
+      recheckLater(data.ai.blockedReason ? data.ai.recheckAfterSeconds : null);
     } catch (error) {
       if (handleCommon(error)) return;
       set((s) => ({ status: { phase: "error", data: s.status.data, error: describe(error).message } }));
@@ -196,6 +214,9 @@ export function createPipeline(): Pipeline {
   function enqueueSafety(la: ListingArea): void {
     const key = la.area.key;
     if (safetySource.has(key)) return;
+    // This path is automatic. An area that already has its answer, or whose run failed, is left to Retry and Resume.
+    const state = get().safetyRuns[key]?.state;
+    if (state === "done" || state === "failed") return;
     safetySource.set(key, la);
     set((s) => ({ safetyRuns: { ...s.safetyRuns, [key]: { state: "queued" } } }));
     safetyQueue.push(key);
@@ -246,7 +267,11 @@ export function createPipeline(): Pipeline {
           markStale();
           return;
         }
-        set((s) => ({ safetyRuns: { ...s.safetyRuns, [key]: { state: "failed", message: d.message } } }));
+        // A fresh look that may have been charged is repeated only by its own Retry button, never in bulk.
+        const ownRetry = refresh && MAY_BE_CHARGED.includes(d.code);
+        set((s) => ({
+          safetyRuns: { ...s.safetyRuns, [key]: { state: "failed", message: d.message, ...(ownRetry ? { ownRetry } : {}) } },
+        }));
         return;
       }
     }
@@ -374,6 +399,7 @@ export function createPipeline(): Pipeline {
     }
     abortAll();
     safetyRefresh.clear();
+    recheckLater(null);
     set({ loginRedirect: "/login" });
   }
 
@@ -439,7 +465,7 @@ export function createPipeline(): Pipeline {
       void runLookup(listings.map((l) => l.listing.id), signal);
     }
     for (const [key, run] of Object.entries(s.safetyRuns)) {
-      if (run.state === "stopped" || run.state === "failed") retrySafety(key);
+      if (needsSafetyRetry(run)) retrySafety(key);
     }
     for (const la of Object.values(s.areas)) if (!s.safetyRuns[la.area.key]) enqueueSafety(la);
   }
@@ -527,6 +553,8 @@ export function createPipeline(): Pipeline {
                 jobs: { ...jobs, [id]: { state: "failed" as const, code: d.code, message: d.message } },
               };
             });
+            // A pause or a used-up allowance says when it lifts; look again then.
+            recheckLater(d.retryAfterSeconds);
             return;
           }
           if (d.code === "ai_refused") {
@@ -583,11 +611,17 @@ export function createPipeline(): Pipeline {
       }
 
       const lookupReady = s.lookupStage.state !== "running" && s.lookupStage.state !== "idle";
-      if (s.aiBlocked || !lookupReady) return;
+      if (!lookupReady) return;
 
       if (s.autoOpen) {
         const allowance = Math.max(0, d.limits.maxAnalysesPerRun - s.autoUsed);
         const take = d.unapproved.slice(0, allowance);
+        if (s.aiBlocked) {
+          // An automatic analysis was due and could not start (or nothing is left to wait for). The block
+          // may lift hours later with nobody watching, so from here on analyses start only when asked for.
+          if (take.length > 0 || d.checksSettled) set({ autoOpen: false });
+          return;
+        }
         if (take.length > 0) {
           set((st) => {
             const jobs = { ...st.jobs };
@@ -601,6 +635,7 @@ export function createPipeline(): Pipeline {
           return;
         }
       }
+      if (s.aiBlocked) return;
       startQueued();
     } finally {
       scheduling = false;
@@ -622,8 +657,15 @@ export function createPipeline(): Pipeline {
   function analyzeOne(listingId: string, options: { force?: boolean } = {}): void {
     const s = get();
     if (s.jobs[listingId]?.state === "queued" || s.jobs[listingId]?.state === "running") return;
+    // An explicit request is worth one try when the server last said analyses were possible.
+    const blocked = s.status.data?.ai.configured && !s.status.data.ai.blockedReason ? null : s.aiBlocked;
+    if (blocked) {
+      // Nothing queued would ever start. The reason may be out of date (a pause that has ended), so ask.
+      void loadStatus();
+      return;
+    }
     set((st) => ({
-      aiBlocked: st.status.data?.ai.configured && !st.status.data.ai.blockedReason ? null : st.aiBlocked,
+      aiBlocked: null,
       jobs: { ...st.jobs, [listingId]: { state: "queued", force: options.force === true } },
     }));
   }
@@ -658,6 +700,7 @@ export function createPipeline(): Pipeline {
       unsubscribe?.();
       unsubscribe = null;
       statusController?.abort();
+      recheckLater(null);
       abortAll();
       safetyRefresh.clear();
     };

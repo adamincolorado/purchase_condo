@@ -129,6 +129,17 @@ export interface SafetyRun {
   state: SafetyRunState;
   startedAt?: number;
   message?: string;
+  /**
+   * A "Research again" that failed after it may already have been charged.
+   * The area still has its earlier assessment, so it does not count as
+   * unresearched, and only its own Retry button repeats the research.
+   */
+  ownRetry?: boolean;
+}
+
+/** A safety run that did not complete and that "retry everything" should pick up. */
+export function needsSafetyRetry(run: SafetyRun): boolean {
+  return run.state === "stopped" || (run.state === "failed" && !run.ownRetry);
 }
 
 export interface AreaRow {

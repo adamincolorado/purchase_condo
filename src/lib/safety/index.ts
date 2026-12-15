@@ -39,8 +39,8 @@ const FAILED_TTL_SECONDS = 6 * 3600;
 const DEFAULT_TIME_LIMIT_MS = 280_000;
 /** Research that cannot get at least this long is not started (and not paid for). */
 const MIN_RESEARCH_MS = 100_000;
-/** Enough to turn saved findings into a record. */
-const MIN_FINISH_MS = 30_000;
+/** Enough to turn saved findings into a record (the research module keeps back 10 s of it). */
+const MIN_FINISH_MS = 45_000;
 /** Saved findings wait this long for a later attempt to finish the job. */
 const MEMO_TTL_SECONDS = 6 * 3600;
 
@@ -135,7 +135,10 @@ export const assessArea: SafetyModule["assessArea"] = async (area, options = {})
     busyMessage: BUSY(area),
     work: async () => {
       // Findings an earlier attempt paid for but could not finish: only the cheap last step is left.
-      const savedMemo = await readMemo();
+      // A fresh look never reuses the findings behind the assessment it replaces (they can
+      // linger when the store hiccuped while tidying up); findings gathered since then are fine.
+      const stored = await readMemo();
+      const savedMemo = stored && replaces && stored.researchedAt <= replaces ? null : stored;
       // After a long wait for another request there may be too little time left to finish.
       if (deadlineAt - Date.now() < (savedMemo ? MIN_FINISH_MS : MIN_RESEARCH_MS)) {
         throw new ApiError("rate_limited", BUSY(area), 5);

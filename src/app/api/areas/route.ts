@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { resolveAreas } from "@/lib/areas";
 import { areasRequestSchema, type AreasRequest, type AreasResponse } from "@/lib/api/contracts";
 import { ApiError, ok, parseBody, route, STALE_DATA_MESSAGE } from "@/lib/api/server";
@@ -47,7 +48,8 @@ export const POST = route("areas", async (request: Request) => {
 
   let warnings: string[] = [];
   if (real.length > 0) {
-    const result = await resolveAreas(real, { deadlineAt });
+    // A geocoder answer that arrives after the deadline is still stored for the next search.
+    const result = await resolveAreas(real, { deadlineAt, afterResponse: (task) => after(task) });
     warnings = result.warnings;
     for (const point of real) {
       const hit = result.results[point.id];
