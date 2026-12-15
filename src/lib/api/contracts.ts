@@ -146,19 +146,17 @@ export interface SearchResponse {
 export const AREAS_BATCH_SIZE = 25;
 
 export const areasRequestSchema = z.object({
-  points: z
-    .array(
-      pointSchema.extend({
-        city: z.string().max(120),
-        state: z.string().max(40),
-        zip: z.string().max(12),
-        county: z.string().max(120).nullable().optional(),
-      }),
-    )
-    .min(1)
-    .max(AREAS_BATCH_SIZE),
+  /**
+   * Signed listings from /api/search. When the Census lookup fails the area is
+   * named after the listing's postal city, and that name reaches the safety
+   * research prompt and a shared cache key - so it has to come from a listing
+   * this server issued, never from text the caller typed.
+   */
+  items: z.array(signedObject).min(1).max(AREAS_BATCH_SIZE),
 });
-export type AreasRequest = z.infer<typeof areasRequestSchema>;
+export interface AreasRequest {
+  items: SearchListing[];
+}
 
 export interface AreasResponse {
   /** Keyed by listing id. Every requested id is present (falls back to the postal city). */
@@ -175,8 +173,14 @@ export const safetyRequestSchema = z.object({
   area: signedObject,
   /** Ignore the cached assessment and research again. */
   refresh: z.boolean().optional(),
+  /**
+   * With `refresh`: `assessedAt` of the assessment the caller has. If the
+   * stored one is already a different one, somebody has researched the area
+   * since, and that result is returned instead of paying for another.
+   */
+  replaces: z.string().max(40).optional(),
 });
-export type SafetyRequest = { area: ListingArea; refresh?: boolean };
+export type SafetyRequest = { area: ListingArea; refresh?: boolean; replaces?: string };
 
 export interface SafetyResponse {
   assessment: SafetyAssessment;
@@ -227,6 +231,13 @@ export const analyzeRequestSchema = z.object({
   safety: signedObject.nullable(),
   /** Re-run even when a cached analysis exists. */
   force: z.boolean().optional(),
+  /**
+   * With `force`: `analyzedAt` of the analysis the caller has. If the stored
+   * one is already a different one, somebody has re-run it since (another tab,
+   * or this request's own retry), and that result is returned instead of
+   * paying for another.
+   */
+  replaces: z.string().max(40).optional(),
 });
 export interface AnalyzeRequest {
   item: SearchListing;
@@ -234,6 +245,7 @@ export interface AnalyzeRequest {
   area: ListingArea | null;
   safety: SafetyAssessment | null;
   force?: boolean;
+  replaces?: string;
 }
 
 export interface AnalyzeResponse {

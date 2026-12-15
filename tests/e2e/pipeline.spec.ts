@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
-import { FIXTURE_STATUS_DEMO, FIXTURE_STATUS_LIVE } from "../../src/fixtures";
-import type { AppStatus } from "../../src/lib/types";
+import { FIXTURE_SAFETY, FIXTURE_STATUS_DEMO, FIXTURE_STATUS_LIVE } from "../../src/fixtures";
+import type { AppStatus, SafetyAssessment } from "../../src/lib/types";
 import { mockApi, type MockOptions } from "./mock-api";
 
 /** A real listings source with an AI key, keeping the demo fixture's limits and no password. */
@@ -110,8 +110,49 @@ test("an area that could not be assessed is flagged, not blocked", async ({ page
   await run(page);
   await settle(page);
   const row = page.getByTestId("area-row").filter({ hasText: "Millbrook" });
-  await expect(row).toContainText("Not researched (no AI key)");
+  await expect(row).toContainText("Not researched");
   await expect(row).not.toContainText("Below your minimum");
+  // Demo areas are invented: there is nothing to research, so no button offers it.
+  await expect(page.getByRole("button", { name: "Research again" })).toHaveCount(0);
+});
+
+test("an unscored area can be researched again on a real source, naming the result it replaces", async ({ page }: { page: Page }) => {
+  const unscored = Object.values(FIXTURE_SAFETY).find((a) => a.score === null) as SafetyAssessment;
+  const scored: SafetyAssessment = {
+    ...unscored,
+    score: 71,
+    grade: "B",
+    violentCrimePer100k: 210,
+    propertyCrimePer100k: 1_400,
+    violentVsNational: 0.55,
+    propertyVsNational: 0.72,
+    dataYear: 2024,
+    summary: "Reported crime is below the national rate.",
+    confidence: "medium",
+    method: "ai_web_research",
+    model: "fixture-model",
+    assessedAt: "2026-12-15T16:30:00.000Z",
+  };
+  const api = await run(page, { status: LIVE_STATUS, refreshedSafety: { [unscored.areaKey]: scored } });
+  await settle(page);
+
+  const row = page.getByTestId("area-row").filter({ hasText: "Millbrook" });
+  await expect(row).toContainText("Not researched");
+  // Only the area without a score offers it in the table itself.
+  await expect(page.getByTestId("area-row").getByRole("button", { name: "Research again" })).toHaveCount(1);
+  await row.getByRole("button", { name: "Research again" }).click();
+
+  await expect(row.getByTitle("Grade B")).toBeVisible();
+  await expect(row).not.toContainText("Not researched");
+  await expect(row.getByRole("button", { name: "Research again" })).toHaveCount(0);
+
+  const calls = api.safetyCalls.filter((c) => c.key === unscored.areaKey);
+  expect(calls).toEqual([
+    { key: unscored.areaKey, refresh: false, replaces: null },
+    { key: unscored.areaKey, refresh: true, replaces: unscored.assessedAt },
+  ]);
+  // Every other area was still researched exactly once.
+  expect(api.safetyCalls.filter((c) => c.key !== unscored.areaKey && c.refresh)).toHaveLength(0);
 });
 
 test("analyze error shows a retry that works; transient errors retry once automatically", async ({ page }: { page: Page }) => {
@@ -192,6 +233,8 @@ test("retrying the road and rail check makes the pending listing eligible", asyn
 
 test("Stop cancels work in flight", async ({ page }: { page: Page }) => {
   const api = await run(page, { delays: { ...FAST, safety: 800 } });
+  // Wait until area research is in flight; on a fast server Stop could otherwise land before any area exists.
+  await expect(page.getByTestId("area-row").first()).toContainText("Researching");
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   const count = api.analyzeRequests.length;

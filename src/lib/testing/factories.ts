@@ -220,6 +220,10 @@ const APP_ENV_NAMES = [
   "SAFETY_CACHE_DAYS",
   "HTTP_USER_AGENT",
   "VERCEL",
+  "ALLOW_UNSAVED_RESULTS",
+  "LISTINGS_SOLD_COMPS",
+  "STORE",
+  "STORE_DIR",
 ] as const;
 
 /** Blank every app setting (blank counts as unset). Pair with vi.unstubAllEnvs() in afterEach. */

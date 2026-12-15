@@ -39,7 +39,7 @@ import { ApiError } from "../api/server";
 import { type Effort, getConfig } from "../config";
 import type { Unsigned } from "../modules";
 import type { AreaRef, SafetyAssessment, SafetySource } from "../types";
-import { capConfidenceForPopulation, computeSafetyScore, reconcileRate } from "./score";
+import { capConfidenceForPopulation, computeSafetyScore, looksLikeWrongUnit, reconcileRate } from "./score";
 
 export const SAFETY_PROMPT_VERSION = "safety-v1";
 
@@ -47,6 +47,12 @@ export const SAFETY_PROMPT_VERSION = "safety-v1";
 const TOTAL_BUDGET_MS = 240_000;
 /** Time reserved for the extraction call. */
 const EXTRACTION_RESERVE_MS = 45_000;
+/**
+ * Output room for the research turn. Reasoning, every search and page-read
+ * request and the memo all count against it, so it is generous; only what is
+ * generated is billed.
+ */
+const RESEARCH_MAX_TOKENS = 20_000;
 /** The API pauses long server-tool turns; each resume continues the same turn. */
 const MAX_RESUMES = 3;
 const MAX_SOURCES = 6;
@@ -171,7 +177,7 @@ const SEARCH_HIT: SourceRank = 2;
  * then plain search hits; first-seen order within each group. Walks the
  * response generically (search results, fetched pages, citations on text)
  * because the block layout differs between tool versions. Only pages that came
- * back from the tools are collected, never URLs the model merely typed.
+ * back from the tools are collected here, never URLs the model merely typed.
  */
 export function collectRankedSources(content: readonly unknown[]): { source: SafetySource; rank: SourceRank }[] {
   const seen = new Map<string, { source: SafetySource; rank: SourceRank }>();
@@ -212,7 +218,11 @@ export function collectSources(messages: readonly BetaMessage[]): SafetySource[]
   return (used.length > 0 ? used : ranked).slice(0, MAX_LISTED_SOURCES).map((entry) => entry.source);
 }
 
-/** Fallback when the response exposes no tool results: URLs written in the memo. */
+/**
+ * Fallback when the response exposes no tool results: URLs written in the
+ * memo. These were typed by the model, not handed back by a tool, so the
+ * assessment says they are unchecked (see `sourcesUnverified`).
+ */
 export function urlsInText(text: string): SafetySource[] {
   const matches = text.match(/https?:\/\/[^\s<>"')\]]+/g) ?? [];
   const unique = [...new Set(matches.map((url) => url.replace(/[.,;:]+$/, "")))];
@@ -238,35 +248,47 @@ export function buildAssessment(
   area: AreaRef,
   extraction: SafetyExtraction,
   sources: readonly SafetySource[],
-  meta: { model: string; assessedAt: string },
+  meta: { model: string; assessedAt: string; sourcesUnverified?: boolean },
 ): Unsigned<SafetyAssessment> {
   const specific = extraction.figuresAreForThisJurisdiction;
   const population = wholeOrNull(extraction.population);
-  const violent = specific
-    ? reconcileRate(extraction.violentCrimePer100k, extraction.violentCrimeCount, population)
-    : { rate: null, corrected: false };
-  const property = specific
-    ? reconcileRate(extraction.propertyCrimePer100k, extraction.propertyCrimeCount, population)
-    : { rate: null, corrected: false };
+  const none = { rate: null, corrected: false, backedByCounts: false };
+  const violent = specific ? reconcileRate(extraction.violentCrimePer100k, extraction.violentCrimeCount, population) : none;
+  const property = specific ? reconcileRate(extraction.propertyCrimePer100k, extraction.propertyCrimeCount, population) : none;
+  // A bare rate that is far too low for "per 100,000" is probably "per 1,000": do not score on it.
+  const violentSuspect = looksLikeWrongUnit(violent.rate, "violent", violent.backedByCounts);
+  const propertySuspect = looksLikeWrongUnit(property.rate, "property", property.backedByCounts);
+  const violentRate = violentSuspect ? null : violent.rate;
+  const propertyRate = propertySuspect ? null : property.rate;
   const dataYear = wholeOrNull(extraction.dataYear);
   const scored = computeSafetyScore({
-    violentCrimePer100k: violent.rate,
-    propertyCrimePer100k: property.rate,
+    violentCrimePer100k: violentRate,
+    propertyCrimePer100k: propertyRate,
     dataYear,
   });
 
   let confidence = capConfidenceForPopulation(extraction.confidence, population);
-  // A score resting on a modeled index, or on property crime alone, is weak evidence.
-  if (extraction.figuresAreModeledEstimates || (scored.violentVsNational === null && scored.score !== null)) {
-    confidence = "low";
-  }
+  // A score resting on a modeled index is weak evidence.
+  if (extraction.figuresAreModeledEstimates) confidence = "low";
 
   const concerns = cleanList(extraction.concerns, 6);
   if (violent.corrected || property.corrected) {
     concerns.push("A published rate did not match its own offense count and population; the rate was recalculated from the counts.");
   }
+  if (violentSuspect || propertySuspect) {
+    concerns.push(
+      "A published rate was too low to be a per-100,000 figure and came without the offense count and population behind it, so it was not used.",
+    );
+  }
+  if (meta.sourcesUnverified && sources.length > 0) {
+    concerns.push("The source links were taken from the research notes and could not be matched to the pages that were read; check them before relying on them.");
+  }
   if (scored.score === null) {
-    concerns.unshift("No crime figures specific to this jurisdiction were found, so it could not be scored.");
+    concerns.unshift(
+      scored.propertyVsNational !== null
+        ? "Only property-crime figures were found. Property crime alone says little about personal safety, so this area was not scored."
+        : "No usable crime figures specific to this jurisdiction were found, so it could not be scored.",
+    );
   }
 
   const picked = extraction.sourceNumbers
@@ -279,11 +301,11 @@ export function buildAssessment(
     area,
     score: scored.score,
     grade: scored.grade,
-    violentCrimePer100k: scored.violentVsNational === null ? null : violent.rate,
-    propertyCrimePer100k: scored.propertyVsNational === null ? null : property.rate,
+    violentCrimePer100k: scored.violentVsNational === null ? null : violentRate,
+    propertyCrimePer100k: scored.propertyVsNational === null ? null : propertyRate,
     violentVsNational: scored.violentVsNational,
     propertyVsNational: scored.propertyVsNational,
-    dataYear: scored.score === null ? null : dataYear,
+    dataYear: scored.violentVsNational === null && scored.propertyVsNational === null ? null : dataYear,
     summary: extraction.summary.trim(),
     concerns,
     positives: cleanList(extraction.positives, 6),
@@ -305,6 +327,8 @@ export interface ResearchDeps {
   now?: () => Date;
   model?: string;
   effort?: Effort;
+  /** Epoch milliseconds by which the research must have finished (the request's own time limit). */
+  deadlineAt?: number;
 }
 
 interface MemoResult {
@@ -330,15 +354,21 @@ async function writeMemo(
   const turn: BetaContentBlock[] = [];
   const responses: BetaMessage[] = [];
   let usage = emptyUsage();
+  /**
+   * The web tools filter their results in a server-side sandbox. A resumed
+   * turn has to name that sandbox, or it starts over in an empty one.
+   */
+  let containerId: string | null = null;
 
   for (let attempt = 0; attempt <= MAX_RESUMES; attempt++) {
     const timeoutMs = deadline - EXTRACTION_RESERVE_MS - Date.now();
     if (timeoutMs < 10_000) {
-      throw new ApiError("upstream_error", `Researching ${area.name} took too long. Try again.`);
+      // `ai_error`, not a retryable code: searches and tokens were already paid for.
+      throw new ApiError("ai_error", `Researching ${area.name} did not finish within the time limit.`);
     }
     const body: BetaStreamParams = {
       model,
-      max_tokens: 8_000,
+      max_tokens: RESEARCH_MAX_TOKENS,
       output_config: { effort },
       system: RESEARCH_SYSTEM,
       tools: [
@@ -348,19 +378,21 @@ async function writeMemo(
       // After a pause, the partial turn goes back as-is and the server continues it.
       messages:
         turn.length > 0 ? [question, { role: "assistant", content: turn as BetaMessageContentParam }] : [question],
+      ...(containerId ? { container: containerId } : {}),
     };
     const response = await runWithFallbacks(run, body, { timeoutMs });
     responses.push(response);
     usage = addUsage(usage, response);
     assertCompleted(response, `research crime statistics for ${area.name}`);
     turn.push(...response.content);
+    containerId = response.container?.id ?? containerId;
     if (response.stop_reason !== "pause_turn") {
       // The memo is the closing text; fall back to everything written if the turn ended on a tool block.
       const memo = finalText(turn).trim() || responses.map(messageText).join("\n").trim();
       return { memo, messages: responses, usage, model: response.model };
     }
   }
-  throw new ApiError("upstream_error", `Researching ${area.name} did not finish. Try again.`);
+  throw new ApiError("ai_error", `Researching ${area.name} did not finish after ${MAX_RESUMES + 1} rounds.`);
 }
 
 function parseExtraction(message: BetaMessage): SafetyExtraction {
@@ -384,7 +416,7 @@ export async function researchAreaSafety(area: AreaRef, deps: ResearchDeps = {})
   const model = deps.model ?? config.safetyModel;
   const effort = deps.effort ?? config.safetyEffort;
   const now = deps.now ? deps.now() : new Date();
-  const deadline = Date.now() + TOTAL_BUDGET_MS;
+  const deadline = Math.min(Date.now() + TOTAL_BUDGET_MS, deps.deadlineAt ?? Number.POSITIVE_INFINITY);
   const what = `research crime statistics for ${area.name}`;
 
   try {
@@ -393,7 +425,8 @@ export async function researchAreaSafety(area: AreaRef, deps: ResearchDeps = {})
       throw new ApiError("ai_error", `The AI model returned no findings for ${area.name}. Try again.`);
     }
     const retrieved = collectSources(memo.messages);
-    const sources = retrieved.length > 0 ? retrieved : urlsInText(memo.memo);
+    const sourcesUnverified = retrieved.length === 0;
+    const sources = sourcesUnverified ? urlsInText(memo.memo) : retrieved;
     const sourceList =
       sources.length > 0
         ? sources.map((source, i) => `${i + 1}. ${source.title} - ${source.url}`).join("\n")
@@ -428,7 +461,11 @@ export async function researchAreaSafety(area: AreaRef, deps: ResearchDeps = {})
         (cost === null ? "" : `, about $${cost.toFixed(2)}`),
     );
 
-    return buildAssessment(area, extraction, sources, { model: memo.model, assessedAt: now.toISOString() });
+    return buildAssessment(area, extraction, sources, {
+      model: memo.model,
+      assessedAt: now.toISOString(),
+      sourcesUnverified,
+    });
   } catch (error) {
     throw toApiError(error, what);
   }

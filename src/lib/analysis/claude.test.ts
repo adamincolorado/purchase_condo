@@ -306,7 +306,8 @@ describe("analyzeWithClaude: failures", () => {
   it("maps SDK errors to the API vocabulary", async () => {
     expect((await fails(new Anthropic.RateLimitError(429, {}, "slow", new Headers({ "retry-after": "9" })))).retryAfterSeconds).toBe(9);
     expect((await fails(new Anthropic.AuthenticationError(401, {}, "bad", new Headers()))).code).toBe("not_configured");
-    expect((await fails(new Anthropic.APIConnectionTimeoutError())).code).toBe("upstream_error");
+    expect((await fails(new Anthropic.APIConnectionTimeoutError())).code).toBe("ai_error");
+    expect((await fails(new Anthropic.APIConnectionError({ message: "reset" }))).code).toBe("upstream_error");
     expect((await fails(new Error("socket hang up"))).code).toBe("ai_error");
   });
 

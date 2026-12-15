@@ -19,6 +19,10 @@ const STATUS_BY_CODE: Record<ApiErrorCode, number> = {
   internal: 500,
 };
 
+/** Message for `invalid_signature`: signed data that does not verify, or that has expired. */
+export const STALE_DATA_MESSAGE =
+  "These results are more than two days old, or were not issued by this server (its keys may have changed). Run the search again.";
+
 /** Throw this anywhere under a route handler to produce a specific API error. */
 export class ApiError extends Error {
   constructor(

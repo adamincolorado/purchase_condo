@@ -6,6 +6,9 @@ const redisMock = vi.hoisted(() => ({
   mget: vi.fn(),
   set: vi.fn(),
   del: vi.fn(),
+  incr: vi.fn(),
+  expire: vi.fn(),
+  exec: vi.fn(),
 }));
 
 vi.mock("@upstash/redis", () => ({
@@ -17,6 +20,20 @@ vi.mock("@upstash/redis", () => ({
     mget = redisMock.mget;
     set = redisMock.set;
     del = redisMock.del;
+    multi() {
+      const tx = {
+        incr: (key: string) => {
+          redisMock.incr(key);
+          return tx;
+        },
+        expire: (key: string, seconds: number) => {
+          redisMock.expire(key, seconds);
+          return tx;
+        },
+        exec: redisMock.exec,
+      };
+      return tx;
+    }
   },
 }));
 
@@ -76,6 +93,31 @@ describe("RedisBackend (Upstash client mocked)", () => {
     expect(result[0]).toBe("v:k0");
     expect(result[7]).toBeNull();
     expect(result[119]).toBe("v:k119");
+  });
+
+  it("increment runs INCR and EXPIRE in one transaction and returns the count", async () => {
+    const backend = new RedisBackend("u", "t");
+    redisMock.exec.mockResolvedValueOnce([7, 1]);
+    expect(await backend.increment("budget", 99.2)).toBe(7);
+    expect(redisMock.incr).toHaveBeenCalledWith("budget");
+    expect(redisMock.expire).toHaveBeenCalledWith("budget", 100);
+    expect(redisMock.exec).toHaveBeenCalledTimes(1);
+  });
+
+  it("increment rejects when Redis fails or returns no number, so a spend limit cannot be skipped", async () => {
+    const backend = new RedisBackend("u", "t");
+    redisMock.exec.mockRejectedValueOnce(new Error("quota exceeded"));
+    await expect(backend.increment("budget", 60)).rejects.toThrow("quota exceeded");
+    redisMock.exec.mockResolvedValueOnce([null, 0]);
+    await expect(backend.increment("budget", 60)).rejects.toThrow(/count/);
+  });
+
+  it("setIfAbsent uses SET NX EX and reports whether the key was created", async () => {
+    const backend = new RedisBackend("u", "t");
+    redisMock.set.mockResolvedValueOnce("OK").mockResolvedValueOnce(null);
+    expect(await backend.setIfAbsent("lock", "1", 30.5)).toBe(true);
+    expect(redisMock.set).toHaveBeenLastCalledWith("lock", "1", { nx: true, ex: 31 });
+    expect(await backend.setIfAbsent("lock", "1", 30)).toBe(false);
   });
 
   it("getMany makes no request for no keys", async () => {

@@ -14,8 +14,8 @@ import { getConfig } from "../config";
 import type { AreaPoint, AreaResolution, AreasModule, AreasResult } from "../modules";
 import { getStore, keys, TTL } from "../store";
 import type { AreaRef } from "../types";
-import { mapLimit } from "../util/async";
-import { lookupCensus, type CensusFetchOptions } from "./census";
+import { mapLimit, withTimeoutFallback } from "../util/async";
+import { lookupCensus, type CensusFetchOptions, type CensusResolution } from "./census";
 import { postalCityArea } from "./naming";
 
 const CONCURRENCY = 4;
@@ -62,7 +62,14 @@ function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-export async function resolveAreas(points: AreaPoint[]): Promise<AreasResult> {
+const TOO_SLOW: CensusResolution = { ok: false, reason: "the Census geocoder did not answer in time" };
+
+/**
+ * `deadlineAt` (epoch milliseconds) is the caller's own time limit: lookups
+ * still unanswered by then fall back to the postal city instead of letting the
+ * request run into the platform's limit and return nothing at all.
+ */
+export async function resolveAreas(points: AreaPoint[], options: { deadlineAt?: number } = {}): Promise<AreasResult> {
   const results: Record<string, AreaResolution> = {};
   const failures = new Map<string, number>(); // reason -> listings
   const fail = (point: AreaPoint, reason: string) => {
@@ -97,9 +104,16 @@ export async function resolveAreas(points: AreaPoint[]): Promise<AreasResult> {
   });
 
   if (misses.length > 0) {
-    const options: CensusFetchOptions = { userAgent: getConfig().userAgent, ...censusTiming };
+    const census: CensusFetchOptions = { userAgent: getConfig().userAgent, ...censusTiming };
+    const deadlineAt = options.deadlineAt ?? Number.POSITIVE_INFINITY;
+    const lookup = (site: Site): Promise<CensusResolution> => {
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 0) return Promise.resolve(TOO_SLOW);
+      const pending = lookupCensus(site.lat, site.lng, census);
+      return Number.isFinite(remainingMs) ? withTimeoutFallback(pending, remainingMs, TOO_SLOW) : pending;
+    };
     await mapLimit(misses, CONCURRENCY, async (site) => {
-      const resolution = await lookupCensus(site.lat, site.lng, options);
+      const resolution = await lookup(site);
       if (!resolution.ok) {
         // Fallbacks are not cached: the next search retries the geocoder.
         for (const p of site.points) fail(p, resolution.reason);

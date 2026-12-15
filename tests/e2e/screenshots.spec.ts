@@ -1,4 +1,5 @@
 import { test, type Page } from "@playwright/test";
+import { FIXTURE_STATUS_DEMO, FIXTURE_STATUS_LIVE } from "../../src/fixtures";
 import { mockApi } from "./mock-api";
 
 /** Writes review screenshots when E2E_SHOTS_DIR is set; otherwise skipped. */
@@ -28,6 +29,23 @@ test.describe("screenshots", () => {
       await scroller.evaluate((el: HTMLElement) => (el.scrollTop = 700));
       await page.waitForTimeout(200);
       await page.screenshot({ path: `${dir}/${name}-detail-2.png` });
+    });
+
+    test(`areas table on a real source, ${name}`, async ({ page }: { page: Page }) => {
+      await page.setViewportSize(viewport);
+      await mockApi(page, {
+        status: { ...FIXTURE_STATUS_LIVE, limits: FIXTURE_STATUS_DEMO.limits, auth: { enabled: false } },
+        delays: { safety: 150, analyze: 80 },
+      });
+      await page.goto("/");
+      await page.getByRole("button", { name: "Search", exact: true }).click();
+      await page.getByTestId("money-guard").waitFor();
+      const areas = page.locator("section[aria-labelledby='areas-title']");
+      // Open the area that has no score, where researching again is offered.
+      await areas.getByRole("button", { name: /Millbrook/ }).click();
+      await areas.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+      await areas.screenshot({ path: `${dir}/${name}-areas.png` });
     });
   }
 });

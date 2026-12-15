@@ -1,7 +1,7 @@
 /**
  * Share one in-progress piece of work between concurrent callers on the same
  * server instance, so a double click or two open tabs do not pay for the same
- * AI call twice. Across instances the cache store is the only protection.
+ * AI call twice. `runExclusive` builds on this to cover other instances too.
  */
 const inflight = new Map<string, Promise<unknown>>();
 

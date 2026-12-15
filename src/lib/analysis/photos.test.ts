@@ -109,7 +109,19 @@ describe("isFetchablePhotoUrl", () => {
 });
 
 describe("isPublicAddress", () => {
-  it.each(["8.8.8.8", "93.184.216.34", "1.1.1.1", "172.15.255.255", "172.32.0.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"])("%s is public", (address) => {
+  it.each([
+    "8.8.8.8",
+    "93.184.216.34",
+    "1.1.1.1",
+    "172.15.255.255",
+    "172.32.0.1",
+    "2606:4700:4700::1111",
+    "2001:4860:4860::8888",
+    "2001:200::1",
+    "2003::1",
+    "2a00:1450:4001::200e",
+    "::ffff:8.8.8.8",
+  ])("%s is public", (address) => {
     expect(isPublicAddress(address)).toBe(true);
   });
 
@@ -143,7 +155,21 @@ describe("isPublicAddress", () => {
     "ff02::1",
     "2001:db8::1",
     "64:ff9b::a00:1",
+    "64:ff9b::808:808",
+    "64:ff9b:1::a00:1",
     "100::1",
+    "::10.0.0.1",
+    "::a00:1",
+    "2001::1",
+    "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    "2001:10::1",
+    "2001:1ff:ffff::1",
+    "2002:a00:1::1",
+    "2002:7f00:1::1",
+    "3fff::1",
+    "3fff:fff:ffff::1",
+    "fdff:ffff::1",
+    "fe80::a%eth0",
     "::ffff:10.0.0.1",
     "::ffff:127.0.0.1",
     "::ffff:169.254.169.254",
@@ -378,8 +404,7 @@ describe("preparePhotos: rejected content", () => {
     expect((await one()).photos).toHaveLength(1);
   });
 
-  // photos.ts download(): the content-type check uses case-sensitive startsWith("image/"), but media types are case-insensitive.
-  it.fails("accepts an upper-case image content type (media types are case-insensitive)", async () => {
+  it("accepts an upper-case image content type (media types are case-insensitive)", async () => {
     stubFetch(() => ok(jpeg, { "content-type": "IMAGE/JPEG" }));
     expect((await one()).photos).toHaveLength(1);
   });

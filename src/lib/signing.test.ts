@@ -4,11 +4,15 @@ import {
   hasValidSignature,
   resetSigningSecretForTests,
   SIG,
+  SIGNATURE_MAX_AGE_SECONDS,
   sha256Hex,
   signPayload,
   verifyPayload,
   withSignature,
 } from "./signing";
+
+/** A fixed clock so signatures made in one test are comparable. */
+const NOW = Date.parse("2026-03-10T12:00:00Z");
 
 const ENV_NAMES = [
   "APP_SECRET",
@@ -45,10 +49,47 @@ describe("sign / verify", () => {
     expect(verifyPayload(SIG.listing, payload, sig)).toBe(true);
   });
 
-  it("is deterministic and url-safe", () => {
-    const sig = signPayload("k", payload);
-    expect(signPayload("k", payload)).toBe(sig);
-    expect(sig).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  it("is deterministic for one issue time and url-safe", () => {
+    const sig = signPayload("k", payload, NOW);
+    expect(signPayload("k", payload, NOW)).toBe(sig);
+    expect(sig).toMatch(/^[0-9a-z]{6,7}\.[A-Za-z0-9_-]{43}$/);
+    expect(Number.parseInt(sig.split(".")[0], 36)).toBe(NOW / 1000);
+  });
+
+  it("expires", () => {
+    const sig = signPayload("k", payload, NOW);
+    const maxAgeMs = SIGNATURE_MAX_AGE_SECONDS * 1000;
+    expect(verifyPayload("k", payload, sig, NOW)).toBe(true);
+    expect(verifyPayload("k", payload, sig, NOW + maxAgeMs)).toBe(true);
+    expect(verifyPayload("k", payload, sig, NOW + maxAgeMs + 1000)).toBe(false);
+  });
+
+  it("tolerates a little clock difference between servers, but not a signature from the future", () => {
+    const sig = signPayload("k", payload, NOW);
+    expect(verifyPayload("k", payload, sig, NOW - 60_000)).toBe(true);
+    expect(verifyPayload("k", payload, sig, NOW - 3_600_000)).toBe(false);
+  });
+
+  it("binds the issue time: it cannot be moved forward to keep an old signature alive", () => {
+    const old = signPayload("k", payload, NOW);
+    const [, oldMac] = old.split(".");
+    const later = NOW + (SIGNATURE_MAX_AGE_SECONDS + 3600) * 1000;
+    const forged = `${Math.floor(later / 1000).toString(36)}.${oldMac}`;
+    expect(verifyPayload("k", payload, forged, later)).toBe(false);
+  });
+
+  it.each(["0lz5t40.x", "LZ5T40.abc", "-1.abc", ".abc", "abc", "1e3.abc", "zzzzzzzzzzzzz.abc"])("rejects malformed signature %j", (bad) => {
+    expect(verifyPayload("k", payload, bad, NOW)).toBe(false);
+  });
+
+  it("covers a __proto__ key, which JSON.parse creates as an ordinary property", () => {
+    const signed = { id: "sample:1", price: 100 };
+    const sig = signPayload("k", signed, NOW);
+    const smuggled = JSON.parse('{"id":"sample:1","price":100,"__proto__":{"price":1}}');
+    const nested = JSON.parse('{"id":"sample:1","price":100,"extra":{"__proto__":{"a":1}}}');
+    expect(verifyPayload("k", smuggled, sig, NOW)).toBe(false);
+    expect(verifyPayload("k", nested, sig, NOW)).toBe(false);
+    expect(verifyPayload("k", JSON.parse(JSON.stringify(signed)), sig, NOW)).toBe(true);
   });
 
   it("breaks when any field changes, at any depth", () => {
@@ -103,10 +144,10 @@ describe("withSignature / hasValidSignature", () => {
 
   it("replaces a stale sig instead of signing over it", () => {
     const stale = { id: 1, sig: "stale" };
-    const signed = withSignature("k", stale);
+    const signed = withSignature("k", stale, NOW);
     expect(signed.sig).not.toBe("stale");
-    expect(signed.sig).toBe(withSignature("k", { id: 1 }).sig);
-    expect(hasValidSignature("k", signed)).toBe(true);
+    expect(signed.sig).toBe(withSignature("k", { id: 1 }, NOW).sig);
+    expect(hasValidSignature("k", signed, NOW)).toBe(true);
   });
 
   it("does not mutate its input", () => {

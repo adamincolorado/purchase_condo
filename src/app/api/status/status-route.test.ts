@@ -168,6 +168,85 @@ describe("GET /api/status: warnings", () => {
   });
 });
 
+describe("GET /api/status: paid AI calls with nowhere to save results", () => {
+  const realKeys = () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "dummy-anthropic");
+    vi.stubEnv("RAPIDAPI_KEY", "dummy-rapid");
+    vi.stubEnv("APP_PASSWORD", "dummy-password");
+  };
+
+  it("reports why AI is switched off on Vercel without Redis, instead of a separate Redis warning", async () => {
+    vi.stubEnv("VERCEL", "1");
+    realKeys();
+    const { body } = await status();
+    expect(body.ai.configured).toBe(true);
+    expect(body.ai.blockedReason).toMatch(/switched off/);
+    expect(body.ai.blockedReason).toMatch(/Upstash Redis/);
+    expect(body.ai.blockedReason).toMatch(/ALLOW_UNSAVED_RESULTS=1/);
+    expect(body.warnings.some((w) => REDIS_WARNING.test(w))).toBe(false);
+  });
+
+  it("is not blocked once ALLOW_UNSAVED_RESULTS is on, but warns what that costs", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("ALLOW_UNSAVED_RESULTS", "1");
+    realKeys();
+    const { body } = await status();
+    expect(body.ai.blockedReason).toBeNull();
+    const redis = body.warnings.filter((w) => REDIS_WARNING.test(w));
+    expect(redis).toHaveLength(1);
+    expect(redis[0]).toMatch(/ALLOW_UNSAVED_RESULTS is on/);
+    expect(redis[0]).toMatch(/paid for again/);
+  });
+
+  it("is not blocked with a durable store, and has no Redis warning", async () => {
+    vi.stubEnv("VERCEL", "1");
+    realKeys();
+    setStoreForTests(new Store(new FakeRedis()));
+    const { body } = await status();
+    expect(body.ai.blockedReason).toBeNull();
+    expect(body.warnings).toEqual([]);
+  });
+
+  it("is not blocked off Vercel (results are kept in files or memory there)", async () => {
+    realKeys();
+    const { body } = await status();
+    expect(body.ai.blockedReason).toBeNull();
+    expect(body.warnings).toEqual([]);
+  });
+
+  it("is not reported in demo mode, where AI is never called", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("ANTHROPIC_API_KEY", "dummy-anthropic");
+    vi.stubEnv("APP_PASSWORD", "dummy-password");
+    const { body } = await status();
+    expect(body.provider.isDemo).toBe(true);
+    expect(body.ai.blockedReason).toBeNull();
+    const redis = body.warnings.filter((w) => REDIS_WARNING.test(w));
+    expect(redis).toHaveLength(1);
+    expect(redis[0]).toMatch(/nothing is remembered between visits/);
+  });
+
+  it("is not reported without an AI key: the missing key is the problem to fix first", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("RAPIDAPI_KEY", "dummy-rapid");
+    vi.stubEnv("APP_PASSWORD", "dummy-password");
+    const { body } = await status();
+    expect(body.ai.configured).toBe(false);
+    expect(body.ai.blockedReason).toBeNull();
+    expect(body.warnings.filter((w) => AI_WARNING.test(w))).toHaveLength(1);
+    expect(body.warnings.filter((w) => REDIS_WARNING.test(w))).toHaveLength(1);
+  });
+
+  it("with ALLOW_UNSAVED_RESULTS but no AI key, the Redis warning stays the plain one", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("ALLOW_UNSAVED_RESULTS", "1");
+    const { body } = await status();
+    const redis = body.warnings.filter((w) => REDIS_WARNING.test(w));
+    expect(redis).toHaveLength(1);
+    expect(redis[0]).not.toMatch(/ALLOW_UNSAVED_RESULTS/);
+  });
+});
+
 describe("GET /api/status: secrets", () => {
   it("never includes a secret value anywhere in the response", async () => {
     const secrets = {
@@ -194,7 +273,8 @@ describe("GET /api/status: secrets", () => {
     const { body } = await status();
     expect(typeof body.ai.configured).toBe("boolean");
     expect(typeof body.auth.enabled).toBe("boolean");
-    expect(Object.keys(body.ai).sort()).toEqual(["configured", "model"]);
+    expect(Object.keys(body.ai).sort()).toEqual(["blockedReason", "configured", "model"]);
+    expect(body.ai.blockedReason).toBeNull();
     expect(Object.keys(body.auth)).toEqual(["enabled"]);
   });
 });

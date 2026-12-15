@@ -33,6 +33,8 @@ export function Header({
               <StatusItem label="AI">
                 {status.provider.isDemo ? (
                   <Tag title="Demo listings are scored by fixed rules and demo areas use invented figures, so no AI model is called">Not used in demo</Tag>
+                ) : status.ai.blockedReason ? (
+                  <Tag tone="warn" title={status.ai.blockedReason}>Switched off</Tag>
                 ) : status.ai.configured ? (
                   <span className="num font-medium">{status.ai.model}</span>
                 ) : (
@@ -132,8 +134,8 @@ export function Banners({
               </button>
             }
           >
-            The server&apos;s signing key changed since this search, so it can no longer accept these listings. Work in flight was stopped; saved
-            analyses are kept.
+            The search is more than two days old, or the server&apos;s signing key changed since it ran, so the server no longer accepts these
+            listings. Work in flight was stopped; saved analyses are kept.
           </Notice>
         )}
         {aiBlocked && (

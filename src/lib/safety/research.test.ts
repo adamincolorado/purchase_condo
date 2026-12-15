@@ -267,11 +267,54 @@ describe("buildAssessment", () => {
     expect(result.confidence).toBe("low");
   });
 
-  it("forces low confidence when only property crime could be scored", () => {
+  it("does not score an area on property crime alone, and says why", () => {
     const result = buildAssessment(area, extraction({ violentCrimePer100k: null, confidence: "high" }), [], meta);
-    expect(result.score).not.toBeNull();
+    expect(result.score).toBeNull();
+    expect(result.grade).toBeNull();
+    expect(result.violentCrimePer100k).toBeNull();
     expect(result.violentVsNational).toBeNull();
+    // What was found is still shown.
+    expect(result.propertyCrimePer100k).toBe(880);
+    expect(result.propertyVsNational).toBe(0.5);
+    expect(result.dataYear).toBe(2024);
     expect(result.confidence).toBe("low");
+    expect(result.concerns[0]).toMatch(/Only property-crime figures/);
+  });
+
+  it("does not use a bare rate that is too low to be per 100,000 (probably a per-1,000 figure)", () => {
+    // 3.6 and 17.6 are the US averages per 1,000 residents; read as per 100,000 they would score this area near 100.
+    const result = buildAssessment(area, extraction({ violentCrimePer100k: 3.6, propertyCrimePer100k: 17.6 }), [], meta);
+    expect(result.score).toBeNull();
+    expect(result.violentCrimePer100k).toBeNull();
+    expect(result.propertyCrimePer100k).toBeNull();
+    expect(result.dataYear).toBeNull();
+    expect(result.confidence).toBe("low");
+    expect(result.concerns.some((c) => /too low to be a per-100,000 figure/.test(c))).toBe(true);
+    expect(result.concerns[0]).toMatch(/could not be scored/);
+  });
+
+  it("drops only the suspect rate: a normal violent rate still scores next to a too-low property rate", () => {
+    const result = buildAssessment(area, extraction({ violentCrimePer100k: 180, propertyCrimePer100k: 17.6 }), [], meta);
+    expect(result.score).not.toBeNull();
+    expect(result.violentCrimePer100k).toBe(180);
+    expect(result.propertyCrimePer100k).toBeNull();
+    expect(result.concerns.some((c) => /too low to be a per-100,000 figure/.test(c))).toBe(true);
+  });
+
+  it("trusts a very low rate that comes with its offense count and population", () => {
+    // One violent offense among 20,000 residents: 5 per 100,000, and genuinely so.
+    const result = buildAssessment(area, extraction({ violentCrimePer100k: 5, violentCrimeCount: 1, population: 20_000 }), [], meta);
+    expect(result.violentCrimePer100k).toBe(5);
+    expect(result.score).not.toBeNull();
+    expect(result.concerns.some((c) => /too low to be a per-100,000 figure/.test(c))).toBe(false);
+  });
+
+  it("warns when the source links could not be matched to pages that were actually read", () => {
+    const unverified = buildAssessment(area, extraction(), [src(1)], { ...meta, sourcesUnverified: true });
+    expect(unverified.concerns.some((c) => /source links .* could not be matched/.test(c))).toBe(true);
+    // Nothing to warn about when the links came from the retrieved pages, or when there are none.
+    expect(buildAssessment(area, extraction(), [src(1)], meta).concerns.some((c) => /source links/.test(c))).toBe(false);
+    expect(buildAssessment(area, extraction(), [], { ...meta, sourcesUnverified: true }).concerns.some((c) => /source links/.test(c))).toBe(false);
   });
 
   it("caps confidence for small populations", () => {
@@ -452,11 +495,33 @@ describe("researchAreaSafety", () => {
       expect(result.sources.map((s) => s.url)).toEqual(["https://p.example/1", "https://p.example/2"]);
     });
 
-    it("allows at most 3 resumes, then throws upstream_error", async () => {
+    it("names the server-side tool container when it resumes, so the turn does not start over in an empty one", async () => {
+      const container = (id: string) => ({ container: { id, expires_at: "2026-03-10T13:00:00Z" } });
+      const first = makeMessage(partOne, { stop_reason: "pause_turn", ...container("container_1") });
+      const second = makeMessage(partTwo, { stop_reason: "pause_turn", ...container("container_2") });
+      const { run, calls } = scriptedRunner([first, second, makeMessage([{ type: "text", text: "memo" }]), extractionJson()]);
+      await researchAreaSafety(area, deps(run));
+      expect("container" in calls[0]).toBe(false);
+      expect(calls[1].container).toBe("container_1");
+      // The most recent id is used.
+      expect(calls[2].container).toBe("container_2");
+      // The follow-up extraction call uses no tools and names no container.
+      expect("container" in calls[3]).toBe(false);
+    });
+
+    it("keeps the last known container when a later response does not repeat it", async () => {
+      const first = makeMessage(partOne, { stop_reason: "pause_turn", container: { id: "container_1", expires_at: "2026-03-10T13:00:00Z" } });
+      const second = makeMessage(partTwo, { stop_reason: "pause_turn", container: null });
+      const { run, calls } = scriptedRunner([first, second, makeMessage([{ type: "text", text: "memo" }]), extractionJson()]);
+      await researchAreaSafety(area, deps(run));
+      expect(calls[2].container).toBe("container_1");
+    });
+
+    it("allows at most 3 resumes, then fails with ai_error (the rounds were paid for, so the browser must not repeat them)", async () => {
       const { run, calls } = scriptedRunner([pause(partOne), pause(partTwo), pause(partOne), pause(partTwo), extractionJson()]);
       const error = await researchAreaSafety(area, deps(run)).catch((e) => e);
       expect(error).toBeInstanceOf(ApiError);
-      expect(error.code).toBe("upstream_error");
+      expect(error.code).toBe("ai_error");
       // One request plus three resumes; the fifth scripted reply was never requested.
       expect(calls).toHaveLength(4);
     });
@@ -590,6 +655,40 @@ describe("researchAreaSafety", () => {
       expect(calls[0].fallbacks).toBe("default");
       expect(calls[1].fallbacks).toBeUndefined();
       expect(result.method).toBe("ai_web_research");
+    });
+  });
+
+  describe("time limit", () => {
+    it("gives the research call the time the caller's deadline leaves, keeping some back for the extraction call", async () => {
+      const { run, options } = scriptedRunner([textMessage("memo"), extractionJson()]);
+      const deadlineAt = Date.now() + 120_000;
+      await researchAreaSafety(area, { ...deps(run), deadlineAt });
+      const researchTimeout = options[0]?.timeoutMs ?? Number.NaN;
+      // 120 s to the deadline, 45 s kept back for the second call.
+      expect(researchTimeout).toBeGreaterThan(60_000);
+      expect(researchTimeout).toBeLessThanOrEqual(75_000);
+      expect(options[1]?.timeoutMs).toBeLessThanOrEqual(120_000);
+    });
+
+    it("never plans past its own overall limit when the caller's deadline is far away", async () => {
+      const { run, options } = scriptedRunner([textMessage("memo"), extractionJson()]);
+      await researchAreaSafety(area, { ...deps(run), deadlineAt: Date.now() + 3_600_000 });
+      expect(options[0]?.timeoutMs).toBeLessThanOrEqual(240_000 - 45_000);
+    });
+
+    it("does not start a research call that has no time to finish", async () => {
+      const { run, calls } = scriptedRunner([textMessage("memo"), extractionJson()]);
+      const error = await researchAreaSafety(area, { ...deps(run), deadlineAt: Date.now() + 50_000 }).catch((e) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error.code).toBe("ai_error");
+      expect(error.message).toMatch(/time limit/);
+      expect(calls).toHaveLength(0);
+    });
+
+    it("leaves the model enough room to think, search and still write the memo", async () => {
+      const { run, calls } = scriptedRunner([textMessage("memo"), extractionJson()]);
+      await researchAreaSafety(area, deps(run));
+      expect(calls[0].max_tokens).toBe(20_000);
     });
   });
 

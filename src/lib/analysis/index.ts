@@ -16,7 +16,7 @@ import type { AnalysisModule } from "../modules";
 import { analyzeWithClaude } from "./claude";
 import { sampleAnalysis } from "./sample";
 
-export const analyzeProperty: AnalysisModule["analyzeProperty"] = async (input) => {
+export const analyzeProperty: AnalysisModule["analyzeProperty"] = async (input, options = {}) => {
   const config = getConfig();
   if (input.item.listing.source === "sample") {
     return sampleAnalysis(input, config.maxPhotosPerListing);
@@ -28,5 +28,5 @@ export const analyzeProperty: AnalysisModule["analyzeProperty"] = async (input) 
     );
   }
   await reserveDailyBudget("analysis");
-  return analyzeWithClaude(input);
+  return analyzeWithClaude(input, { deadlineAt: options.deadlineAt });
 };

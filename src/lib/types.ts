@@ -428,8 +428,14 @@ export interface AppStatus {
     isDemo: boolean;
   };
   ai: {
+    /** An AI key is present. */
     configured: boolean;
     model: string;
+    /**
+     * Set when a key is present but paid AI calls are switched off on this
+     * deployment (it has nowhere to save results); the text says what to do.
+     */
+    blockedReason: string | null;
   };
   store: {
     kind: "redis" | "file" | "memory";

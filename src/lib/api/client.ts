@@ -80,11 +80,12 @@ export const api = {
   search: (params: SearchParams, options: { refresh?: boolean; signal?: AbortSignal } = {}) =>
     post<SearchResponse>("/api/search", { params, refresh: options.refresh }, options.signal),
 
-  areas: (points: AreasRequest["points"], signal?: AbortSignal) =>
-    post<AreasResponse>("/api/areas", { points }, signal),
+  /** `items` are signed listings from a search, at most AREAS_BATCH_SIZE per call. */
+  areas: (items: AreasRequest["items"], signal?: AbortSignal) => post<AreasResponse>("/api/areas", { items }, signal),
 
-  safety: (area: ListingArea, options: { refresh?: boolean; signal?: AbortSignal } = {}) =>
-    post<SafetyResponse>("/api/safety", { area, refresh: options.refresh }, options.signal),
+  /** `replaces` goes with `refresh`: the `assessedAt` of the assessment on screen. */
+  safety: (area: ListingArea, options: { refresh?: boolean; replaces?: string; signal?: AbortSignal } = {}) =>
+    post<SafetyResponse>("/api/safety", { area, refresh: options.refresh, replaces: options.replaces }, options.signal),
 
   geo: (points: GeoRequest["points"], signal?: AbortSignal) => post<GeoResponse>("/api/geo", { points }, signal),
 

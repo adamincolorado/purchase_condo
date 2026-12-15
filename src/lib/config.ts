@@ -55,6 +55,12 @@ export interface ServerConfig {
   /** Contact string sent as User-Agent to public map/census APIs, per their usage policies. */
   userAgent: string;
   isVercel: boolean;
+  /**
+   * Allow paid AI calls on a deployment that cannot save their results
+   * (Vercel without Redis). Off by default: without storage every search pays
+   * for the same research and analyses again.
+   */
+  allowUnsavedResults: boolean;
 }
 
 const DEFAULT_OVERPASS_URLS = [
@@ -97,6 +103,7 @@ export function getConfig(): ServerConfig {
     safetyCacheDays: intEnv("SAFETY_CACHE_DAYS", 180, 1, 730),
     userAgent: env("HTTP_USER_AGENT") ?? "condo-scout/1.0 (personal home-search tool)",
     isVercel: env("VERCEL") === "1",
+    allowUnsavedResults: env("ALLOW_UNSAVED_RESULTS") === "1",
   };
 }
 

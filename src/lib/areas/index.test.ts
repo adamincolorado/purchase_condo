@@ -197,6 +197,65 @@ describe("resolveAreas: failures fall back to the postal city", () => {
   });
 });
 
+describe("resolveAreas: the caller's deadline", () => {
+  const hangUntilAborted = (_url: string, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true }));
+
+  it("does not call the geocoder at all once the deadline has passed", async () => {
+    const { results, warnings } = await resolveAreas([point("a"), point("b", 41.9, -81.0)], { deadlineAt: Date.now() - 1 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(results.a.area.kind).toBe("postal_city");
+    expect(results.b.area.kind).toBe("postal_city");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/2 listings/);
+    expect(warnings[0]).toMatch(/did not answer in time/);
+  });
+
+  it("gives up on a lookup that is still unanswered at the deadline, and answers with the postal city", async () => {
+    fetchMock.mockImplementation(hangUntilAborted);
+    const started = Date.now();
+    const { results, warnings } = await resolveAreas([point("a")], { deadlineAt: started + 60 });
+    // Far sooner than the geocoder's own 15-second timeout.
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(results.a.area).toMatchObject({ kind: "postal_city", key: "oh|painesville-postal" });
+    expect(results.a.tractGeoid).toBeNull();
+    expect(warnings[0]).toMatch(/did not answer in time/);
+    expect(await store.get(keys.area(41.7245, -81.2457))).toBeNull();
+  });
+
+  it("keeps the answers that arrived before the deadline", async () => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      String(url).includes("y=41.9")
+        ? hangUntilAborted(url, init)
+        : Promise.resolve(new Response(JSON.stringify(censusBody({ places: [PAINESVILLE_CITY] })), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+    const { results, warnings } = await resolveAreas([point("quick"), point("slow", 41.9, -81.0)], { deadlineAt: Date.now() + 80 });
+    expect(results.quick.area.key).toBe("oh|lake|painesville-city");
+    expect(results.slow.area.kind).toBe("postal_city");
+    expect(warnings[0]).toMatch(/1 listing /);
+  });
+
+  it("still serves cached municipalities after the deadline", async () => {
+    respondWith(censusBody({ places: [PAINESVILLE_CITY] }));
+    await resolveAreas([point("a")]);
+    fetchMock.mockClear();
+    const { results, warnings } = await resolveAreas([point("again")], { deadlineAt: Date.now() - 1 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(results.again.area.key).toBe("oh|lake|painesville-city");
+    expect(warnings).toEqual([]);
+  });
+
+  it("behaves as before with a distant deadline or none", async () => {
+    respondWith(censusBody({ places: [PAINESVILLE_CITY] }), censusBody({ cousubs: [CONCORD_TWP] }));
+    const first = await resolveAreas([point("a")], { deadlineAt: Date.now() + 60_000 });
+    const second = await resolveAreas([point("b", 41.65, -81.25)]);
+    expect(first.results.a.area.key).toBe("oh|lake|painesville-city");
+    expect(second.results.b.area.key).toBe("oh|lake|concord-township");
+    expect(first.warnings).toEqual([]);
+    expect(second.warnings).toEqual([]);
+  });
+});
+
 describe("resolveAreas: cache and dedupe", () => {
   it("caches successes and serves repeats from the cache", async () => {
     respondWith(censusBody({ places: [PAINESVILLE_CITY] }));

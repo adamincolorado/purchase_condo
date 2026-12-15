@@ -43,4 +43,19 @@ export class RedisBackend implements StoreBackend {
   async delete(key: string): Promise<void> {
     await this.redis.del(key);
   }
+
+  async increment(key: string, ttlSeconds: number): Promise<number> {
+    // MULTI/EXEC: one round trip, and no other command runs between the two.
+    const [count] = await this.redis.multi().incr(key).expire(key, Math.max(1, Math.ceil(ttlSeconds))).exec();
+    const raw: unknown = count;
+    const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+    // Anything but a positive whole number means the reply cannot be trusted as a count.
+    if (!Number.isInteger(n) || n < 1) throw new Error("Redis did not return a count for INCR");
+    return n;
+  }
+
+  async setIfAbsent(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    const result = await this.redis.set(key, value, { nx: true, ex: Math.max(1, Math.ceil(ttlSeconds)) });
+    return result === "OK";
+  }
 }

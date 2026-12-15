@@ -1,3 +1,4 @@
+import { isReusableAnalysis } from "@/lib/analysis/stored";
 import { analysesRequestSchema, type AnalysesResponse } from "@/lib/api/contracts";
 import { ok, parseBody, route } from "@/lib/api/server";
 import { getStore, keys } from "@/lib/store";
@@ -20,7 +21,7 @@ export const POST = route("analyses", async (request: Request) => {
   let size = 0;
   unique.forEach((id, i) => {
     const hit = hits[i];
-    if (!hit || hit.listingId !== id || !hit.result) return;
+    if (!isReusableAnalysis(hit, id)) return;
     const length = JSON.stringify(hit).length;
     if (size + length > MAX_RESPONSE_CHARS) return;
     size += length;

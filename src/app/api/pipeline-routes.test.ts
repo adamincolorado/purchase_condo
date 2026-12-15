@@ -87,16 +87,8 @@ async function runPipeline(): Promise<Pipeline> {
 
   const areaResults: Record<string, ListingArea> = {};
   for (let i = 0; i < items.length; i += AREAS_BATCH_SIZE) {
-    const points = items.slice(i, i + AREAS_BATCH_SIZE).map(({ listing }) => ({
-      id: listing.id,
-      lat: listing.location.lat,
-      lng: listing.location.lng,
-      city: listing.address.city,
-      state: listing.address.state,
-      zip: listing.address.zip,
-      county: listing.address.county,
-    }));
-    const response = await call(areas, "areas", { points });
+    // The signed listings themselves: place names are only taken from data this server issued.
+    const response = await call(areas, "areas", { items: items.slice(i, i + AREAS_BATCH_SIZE) });
     expect(response.status).toBe(200);
     Object.assign(areaResults, (await json<AreasResponse>(response)).results);
   }
@@ -229,27 +221,67 @@ describe("POST /api/analyze", () => {
   });
 
   it("the second call for the same listing returns the stored analysis without running it again; force runs it again", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-03-10T12:00:00Z"));
     const p = await getPipeline();
+    // Signed inputs carry their issue time, so the clock only moves forward from when the pipeline ran.
+    const t0 = new Date(Math.floor(Date.now() / 1000) * 1000 + 60_000);
+    const t1 = new Date(t0.getTime() + 30 * 60_000);
+    const t2 = new Date(t0.getTime() + 60 * 60_000);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
     const first = await json<AnalyzeResponse>(await call(analyze, "analyze", analyzeBody(p, 1)));
     expect(first.cached).toBe(false);
-    expect(first.analysis.analyzedAt).toBe("2026-03-10T12:00:00.000Z");
+    expect(first.analysis.analyzedAt).toBe(t0.toISOString());
 
-    vi.setSystemTime(new Date("2026-03-10T12:30:00Z"));
+    vi.setSystemTime(t1);
     const second = await json<AnalyzeResponse>(await call(analyze, "analyze", analyzeBody(p, 1)));
     expect(second.cached).toBe(true);
     expect(second.analysis).toEqual(first.analysis);
 
     const forced = await json<AnalyzeResponse>(await call(analyze, "analyze", analyzeBody(p, 1, { force: true })));
     expect(forced.cached).toBe(false);
-    expect(forced.analysis.analyzedAt).toBe("2026-03-10T12:30:00.000Z");
+    expect(forced.analysis.analyzedAt).toBe(t1.toISOString());
 
     // The forced run replaced the stored one.
-    vi.setSystemTime(new Date("2026-03-10T13:00:00Z"));
+    vi.setSystemTime(t2);
     const third = await json<AnalyzeResponse>(await call(analyze, "analyze", analyzeBody(p, 1)));
     expect(third.cached).toBe(true);
-    expect(third.analysis.analyzedAt).toBe("2026-03-10T12:30:00.000Z");
+    expect(third.analysis.analyzedAt).toBe(t1.toISOString());
+  });
+
+  it("a forced run replaces the analysis the caller has; if that one is already replaced, the newer one is returned unpaid", async () => {
+    const p = await getPipeline();
+    const t0 = new Date(Math.floor(Date.now() / 1000) * 1000 + 60_000);
+    const t1 = new Date(t0.getTime() + 10 * 60_000);
+    const t2 = new Date(t0.getTime() + 20 * 60_000);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
+    const first = await json<AnalyzeResponse>(await call(analyze, "analyze", analyzeBody(p, 4)));
+    expect(first.analysis.analyzedAt).toBe(t0.toISOString());
+
+    // "Replace the one from t0": it is the stored one, so the analysis runs again.
+    vi.setSystemTime(t1);
+    const replaced = await json<AnalyzeResponse>(
+      await call(analyze, "analyze", analyzeBody(p, 4, { force: true, replaces: first.analysis.analyzedAt })),
+    );
+    expect(replaced.cached).toBe(false);
+    expect(replaced.analysis.analyzedAt).toBe(t1.toISOString());
+
+    // The same request again (a retry, or a second tab that still shows the t0 analysis):
+    // the stored analysis is already a newer one, so it is handed back instead of running a third time.
+    vi.setSystemTime(t2);
+    const retried = await json<AnalyzeResponse>(
+      await call(analyze, "analyze", analyzeBody(p, 4, { force: true, replaces: first.analysis.analyzedAt })),
+    );
+    expect(retried.cached).toBe(true);
+    expect(retried.analysis.analyzedAt).toBe(t1.toISOString());
+  });
+
+  it("rejects a replaces value that is not a short string", async () => {
+    const p = await getPipeline();
+    for (const replaces of [123, "x".repeat(41), { at: "now" }]) {
+      const response = await call(analyze, "analyze", analyzeBody(p, 4, { force: true, replaces }));
+      expect(response.status).toBe(400);
+    }
   });
 
   it("force: false behaves like no force", async () => {

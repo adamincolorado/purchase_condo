@@ -146,8 +146,19 @@ function retryAfterSeconds(headers: Headers | undefined): number | undefined {
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.ceil(seconds), 300) : undefined;
 }
 
-/** Translate SDK and transport failures into the API's error vocabulary. */
-export function toApiError(error: unknown, what: string): ApiError {
+/** The provider's own explanation, shortened and ending in a full stop, for showing on the page. */
+function providerMessage(error: InstanceType<typeof Anthropic.APIError>): string {
+  // `apiMessage` is the message from the response body; `message` also carries the status and request id.
+  const text = (error.apiMessage || error.message || "").replace(/\s+/g, " ").trim().slice(0, 300).trim();
+  if (!text) return "no reason given.";
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/**
+ * Translate SDK and transport failures into the API's error vocabulary.
+ * `timeoutHint` is appended when the model ran out of time (what the user can change).
+ */
+export function toApiError(error: unknown, what: string, timeoutHint = ""): ApiError {
   if (error instanceof ApiError) return error;
   if (error instanceof Anthropic.RateLimitError) {
     return new ApiError(
@@ -169,7 +180,12 @@ export function toApiError(error: unknown, what: string): ApiError {
     );
   }
   if (error instanceof Anthropic.APIConnectionTimeoutError) {
-    return new ApiError("upstream_error", `The AI model took too long to ${what}. Try again.`);
+    // Not a retryable code: whatever the model generated before the limit is
+    // billed, so the browser must not repeat the call on its own.
+    return new ApiError(
+      "ai_error",
+      `The AI model did not finish in time to ${what}, so nothing was saved.${timeoutHint ? ` ${timeoutHint}` : ""}`,
+    );
   }
   if (error instanceof Anthropic.APIUserAbortError) {
     return new ApiError("upstream_error", `The request to ${what} was cancelled.`);
@@ -180,8 +196,24 @@ export function toApiError(error: unknown, what: string): ApiError {
   if (error instanceof Anthropic.OverloadedError) {
     return new ApiError("rate_limited", "The AI provider is overloaded. Waiting a moment before retrying.", 30);
   }
+  if (error instanceof Anthropic.APIError && typeof error.status === "number" && error.status >= 500) {
+    // A failure on the provider's side: nothing was generated, and trying again is reasonable.
+    return new ApiError("upstream_error", `The AI provider had a temporary problem (HTTP ${error.status}). Try again.`);
+  }
+  if (
+    error instanceof Anthropic.APIError &&
+    (error.status === 400 || error.status === 402 || error.status === 422 || error.type === "billing_error")
+  ) {
+    // Rejected before anything ran (an option the configured model does not
+    // accept, or no credit left): every further call would fail the same way,
+    // so this stops the queue instead of failing each property in turn.
+    return new ApiError(
+      "not_configured",
+      `The AI provider rejected the request to ${what} (HTTP ${error.status ?? "?"}): ${providerMessage(error)} Nothing was charged for it. Check the account's credit and the model settings (ANALYSIS_MODEL, SAFETY_MODEL, ANALYSIS_EFFORT).`,
+    );
+  }
   if (error instanceof Anthropic.APIError) {
-    return new ApiError("ai_error", `The AI provider returned an error (HTTP ${error.status ?? "?"}): ${error.message}`);
+    return new ApiError("ai_error", `The AI provider returned an error (HTTP ${error.status ?? "?"}): ${providerMessage(error)}`);
   }
   if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
     return new ApiError("upstream_error", `Timed out trying to ${what}. Try again.`);
@@ -233,7 +265,8 @@ export function addUsage(total: UsageTotals, message: BetaMessage): UsageTotals 
 
 /** Rough cost from list prices; null when the model's price is not known here. */
 export function estimateCostUsd(model: string, usage: UsageTotals): number | null {
-  const price = PRICE_PER_MTOK[model];
+  // Own keys only, so a name like "constructor" is unknown rather than a prototype member.
+  const price = Object.hasOwn(PRICE_PER_MTOK, model) ? PRICE_PER_MTOK[model] : undefined;
   if (!price) return null;
   const dollars =
     (usage.inputTokens * price[0] + usage.outputTokens * price[1]) / 1_000_000 + usage.webSearches * WEB_SEARCH_USD;

@@ -82,7 +82,14 @@ describe("analyzeProperty: real listings", () => {
     const subject = input("realtor");
     expect(await analyzeProperty(subject)).toBe(fakeResult);
     expect(usedAtCall).toBe(1);
-    expect(claude).toHaveBeenCalledWith(subject);
+    expect(claude).toHaveBeenCalledWith(subject, { deadlineAt: undefined });
+  });
+
+  it("passes the caller's deadline on to the model call", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-dummy-key");
+    const subject = input("realtor");
+    await analyzeProperty(subject, { deadlineAt: 1_900_000_000_000 });
+    expect(claude).toHaveBeenCalledWith(subject, { deadlineAt: 1_900_000_000_000 });
   });
 
   it("refuses without calling the model once the day's budget is spent", async () => {

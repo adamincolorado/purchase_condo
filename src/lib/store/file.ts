@@ -18,6 +18,8 @@ export class FileBackend implements StoreBackend {
   readonly persistent = true;
   private readonly dir: string;
   private ready: Promise<unknown> | undefined;
+  /** Serializes read-modify-write operations within this process. */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(dir: string) {
     this.dir = path.resolve(dir);
@@ -36,6 +38,30 @@ export class FileBackend implements StoreBackend {
   }
 
   async get(key: string): Promise<string | null> {
+    return (await this.readEntry(key))?.value ?? null;
+  }
+
+  async getMany(keys: string[]): Promise<(string | null)[]> {
+    return Promise.all(keys.map((key) => this.get(key)));
+  }
+
+  async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
+    await this.writeEntry({ key, value, expiresAt: ttlSeconds ? Date.now() + ttlSeconds * 1000 : null });
+  }
+
+  async delete(key: string): Promise<void> {
+    await rm(this.fileFor(key), { force: true });
+  }
+
+  /** Run `work` after every earlier exclusive operation has finished (one process only). */
+  private exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(work, work);
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  /** The live entry for a key. Unreadable files count as missing; expired ones are removed. */
+  private async readEntry(key: string): Promise<FileEntry | null> {
     let raw: string;
     try {
       raw = await readFile(this.fileFor(key), "utf8");
@@ -54,24 +80,34 @@ export class FileBackend implements StoreBackend {
       await this.delete(key);
       return null;
     }
-    return entry.value;
+    return entry;
   }
 
-  async getMany(keys: string[]): Promise<(string | null)[]> {
-    return Promise.all(keys.map((key) => this.get(key)));
-  }
-
-  async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
+  private async writeEntry(entry: FileEntry): Promise<void> {
     await this.ensureDir();
-    const entry: FileEntry = { key, value, expiresAt: ttlSeconds ? Date.now() + ttlSeconds * 1000 : null };
-    const file = this.fileFor(key);
+    const file = this.fileFor(entry.key);
     // Write to a temp file and rename so a concurrent reader never sees a half-written entry.
     const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
     await writeFile(temp, JSON.stringify(entry), "utf8");
     await rename(temp, file);
   }
 
-  async delete(key: string): Promise<void> {
-    await rm(this.fileFor(key), { force: true });
+  increment(key: string, ttlSeconds: number): Promise<number> {
+    return this.exclusive(async () => {
+      const entry = await this.readEntry(key);
+      const current = entry && /^-?\d+$/.test(entry.value) ? Number(entry.value) : 0;
+      const next = current + 1;
+      // The expiry is set when the counter is created and does not slide.
+      await this.writeEntry({ key, value: String(next), expiresAt: entry ? entry.expiresAt : Date.now() + ttlSeconds * 1000 });
+      return next;
+    });
+  }
+
+  setIfAbsent(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    return this.exclusive(async () => {
+      if (await this.readEntry(key)) return false;
+      await this.writeEntry({ key, value, expiresAt: Date.now() + ttlSeconds * 1000 });
+      return true;
+    });
   }
 }

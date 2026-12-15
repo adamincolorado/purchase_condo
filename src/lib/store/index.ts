@@ -8,8 +8,12 @@
  *   2. JSON files in .data/  - local development and self-hosting
  *   3. In-memory map         - last resort on serverless without Redis; not durable
  *
- * The cache is an optimization, never a source of truth: read/write failures
- * are logged and treated as a miss so the pipeline keeps working.
+ * As a cache it is an optimization, never a source of truth: read/write
+ * failures are logged and treated as a miss so the pipeline keeps working.
+ *
+ * The two exceptions are `increment` and `acquire`, which guard paid work
+ * (spend counters and "only one analysis of this property at a time"). They
+ * report backend failures to the caller, who must then refuse the paid call.
  *
  * Server-only.
  */
@@ -31,6 +35,10 @@ export interface StoreBackend {
   getMany(keys: string[]): Promise<(string | null)[]>;
   set(key: string, value: string, ttlSeconds?: number): Promise<void>;
   delete(key: string): Promise<void>;
+  /** Atomically add 1 to a counter and return the new value; a new counter expires after `ttlSeconds`. */
+  increment(key: string, ttlSeconds: number): Promise<number>;
+  /** Store `value` only if the key does not exist yet; true when this call created it. */
+  setIfAbsent(key: string, value: string, ttlSeconds: number): Promise<boolean>;
 }
 
 /** Values larger than this are gzip-compressed before storage. */
@@ -118,6 +126,24 @@ export class Store {
       console.warn(`[store] delete ${key} failed: ${errorMessage(error)}`);
     }
   }
+
+  /**
+   * Atomic counter: adds 1 and returns the new count. Unlike the cache
+   * methods this rejects when the backend fails, because its callers enforce
+   * spend limits and must not treat "could not count" as "nothing used yet".
+   */
+  async increment(key: string, ttlSeconds: number): Promise<number> {
+    return this.backend.increment(key, ttlSeconds);
+  }
+
+  /**
+   * Take a lock that expires on its own after `ttlSeconds`. False means
+   * another request holds it. Rejects when the backend fails, for the same
+   * reason as `increment`. Release with `delete`.
+   */
+  async acquire(key: string, ttlSeconds: number): Promise<boolean> {
+    return this.backend.setIfAbsent(key, String(Date.now()), ttlSeconds);
+  }
 }
 
 const globalForStore = globalThis as unknown as { __condoScoutStore?: Store };
@@ -162,6 +188,8 @@ export const keys = {
   area: (lat: number, lng: number) => `area:v1:${coordKey(lat, lng)}`,
   search: (provider: string, paramsHash: string) => `search:v1:${provider}:${paramsHash}`,
   listingDetails: (listingId: string) => `details:v1:${listingId}`,
+  /** Held while one request does paid work for `what` (e.g. "analysis:<listing id>"). */
+  lock: (what: string) => `lock:v1:${what}`,
 };
 
 export const TTL = {

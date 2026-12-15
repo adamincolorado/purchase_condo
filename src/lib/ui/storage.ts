@@ -82,13 +82,15 @@ export function loadCachedAnalyses(ids: readonly string[]): Record<string, Prope
   const out: Record<string, PropertyAnalysis> = {};
   for (const id of ids) {
     const a = all[id];
-    if (a && a.result && a.listingId === id) out[id] = a;
+    if (a && a.result && a.listingId === id && a.method !== "sample") out[id] = a;
   }
   return out;
 }
 
 /** Store one analysis; drops the oldest entries when over the limit or the quota. */
 export function cacheAnalysis(analysis: PropertyAnalysis): void {
+  // Demo analyses are rule-based and free: the server redoes them when its rules change, so a copy here would go stale.
+  if (analysis.method === "sample") return;
   const all = loadAnalysisMap();
   all[analysis.listingId] = analysis;
   let entries = Object.values(all).sort((a, b) => b.analyzedAt.localeCompare(a.analyzedAt)).slice(0, ANALYSIS_CACHE_LIMIT);

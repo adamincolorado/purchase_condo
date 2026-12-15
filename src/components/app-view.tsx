@@ -62,7 +62,9 @@ export function AppView({ state, derived, actions }: { state: PipelineState; der
             onStop={actions.stop}
             costHint={
               // Demo runs never call the AI, so they cost nothing.
-              statusData?.ai.configured && !statusData.provider.isDemo && state.sessionCost.analyses === 0 ? { maxProperties: derived.limits.maxAnalysesPerRun } : null
+              statusData?.ai.configured && !statusData.ai.blockedReason && !statusData.provider.isDemo && state.sessionCost.analyses === 0
+                ? { maxProperties: derived.limits.maxAnalysesPerRun }
+                : null
             }
           />
           <FilterPanel settings={state.settings} defaults={defaults} onChange={actions.setSettings} />
@@ -102,6 +104,7 @@ export function AppView({ state, derived, actions }: { state: PipelineState; der
             rows={derived.areaRows}
             loading={state.areasStage.state === "running"}
             minScore={state.settings.minSafetyScore}
+            canResearch={statusData?.ai.configured === true && !statusData.provider.isDemo && !state.aiBlocked}
             actions={actions}
           />
 

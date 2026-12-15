@@ -15,7 +15,7 @@ import {
   FIXTURE_STATUS_DEMO,
   fixtureAnalysisFor,
 } from "../../src/fixtures";
-import type { AppStatus, ListingGeo, SearchListing } from "../../src/lib/types";
+import type { AppStatus, ListingGeo, SafetyAssessment, SearchListing } from "../../src/lib/types";
 
 export interface MockError {
   status: number;
@@ -35,12 +35,16 @@ export interface MockOptions {
   searchError?: MockError;
   /** Listings the mock returns (defaults to the full fixture). */
   listings?: SearchListing[];
+  /** What /api/safety returns for an area when it is asked to research it again, by area key. */
+  refreshedSafety?: Record<string, SafetyAssessment>;
 }
 
 export interface MockApi {
   calls: Record<string, number>;
   analyzeRequests: { id: string; force: boolean; hasSafety: boolean }[];
   safetyRequests: string[];
+  /** The same requests with what each asked for. */
+  safetyCalls: { key: string; refresh: boolean; replaces: string | null }[];
   total(): number;
 }
 
@@ -60,6 +64,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     calls,
     analyzeRequests: [],
     safetyRequests: [],
+    safetyCalls: [],
     total: () => Object.values(calls).reduce((a, b) => a + b, 0),
   };
   const errors = Object.fromEntries(Object.entries(options.analyzeErrors ?? {}).map(([k, v]) => [k, [...v]]));
@@ -84,8 +89,9 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         return json(route, { ...FIXTURE_SEARCH, listings });
       case "areas": {
         await wait(d.areas);
-        const points = (body?.points ?? []) as { id: string }[];
-        return json(route, { results: Object.fromEntries(points.filter((p) => FIXTURE_AREAS[p.id]).map((p) => [p.id, FIXTURE_AREAS[p.id]])), warnings: [] });
+        // The page sends the signed listings themselves, not coordinates it typed out.
+        const ids = ((body?.items ?? []) as { listing: { id: string } }[]).map((item) => item.listing.id);
+        return json(route, { results: Object.fromEntries(ids.filter((id) => FIXTURE_AREAS[id]).map((id) => [id, FIXTURE_AREAS[id]])), warnings: [] });
       }
       case "geo": {
         await wait(d.geo);
@@ -105,8 +111,11 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       case "safety": {
         await wait(d.safety);
         const key = (body?.area as { area: { key: string } }).area.key;
+        const refresh = body?.refresh === true;
         api.safetyRequests.push(key);
-        return json(route, { assessment: FIXTURE_SAFETY[key], cached: false });
+        api.safetyCalls.push({ key, refresh, replaces: typeof body?.replaces === "string" ? body.replaces : null });
+        const fresh = refresh ? options.refreshedSafety?.[key] : undefined;
+        return json(route, { assessment: fresh ?? FIXTURE_SAFETY[key], cached: false });
       }
       case "analyses": {
         const ids = (body?.ids ?? []) as string[];

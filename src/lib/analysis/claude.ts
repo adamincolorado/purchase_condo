@@ -27,8 +27,13 @@ import { InvalidAnalysisError, modelAnalysisSchema, normalizeAnalysis } from "./
 
 /** Room for the model's reasoning plus the analysis itself. */
 const MAX_OUTPUT_TOKENS = 32_000;
-/** Leaves time for photo downloads inside a 300 s function. */
+/** Longest the model call may run when the caller sets no deadline. */
 const MODEL_TIMEOUT_MS = 225_000;
+/** A model call that cannot get at least this long is not started (and not paid for). */
+const MIN_MODEL_MS = 75_000;
+/** Time kept back after the model call for saving and answering. */
+const AFTER_MODEL_MS = 5_000;
+const TIMEOUT_HINT = "If this keeps happening, lower ANALYSIS_EFFORT or MAX_PHOTOS_PER_LISTING.";
 
 export interface AnalyzeDeps {
   run?: MessageRunner;
@@ -37,6 +42,8 @@ export interface AnalyzeDeps {
   now?: () => Date;
   model?: string;
   effort?: Effort;
+  /** Epoch milliseconds by which the whole analysis must be done (the request's own time limit). */
+  deadlineAt?: number;
 }
 
 /** The user turn: fact sheet, then each photo preceded by its number, then the ask. */
@@ -60,17 +67,34 @@ export async function analyzeWithClaude(input: AnalysisInput, deps: AnalyzeDeps 
   const what = "analyze this listing";
 
   try {
-    const batch = await (deps.loadPhotos ?? preparePhotos)(listing.photos, { listingId: listing.id });
+    // Photos may use what the deadline leaves after the shortest useful model call.
+    const photoTimeoutMs =
+      deps.deadlineAt === undefined ? undefined : deps.deadlineAt - Date.now() - MIN_MODEL_MS - AFTER_MODEL_MS;
+    const batch = await (deps.loadPhotos ?? preparePhotos)(listing.photos, {
+      listingId: listing.id,
+      ...(photoTimeoutMs === undefined ? {} : { timeoutMs: photoTimeoutMs }),
+    });
     const factSheet = buildFactSheet(
       input,
       {
         sent: batch.photos.length,
         total: Math.max(listing.photoCount, listing.photos.length),
+        failed: batch.failed,
         largestEdgePx:
           batch.photos.length > 0 ? Math.max(...batch.photos.map((photo) => Math.max(photo.width, photo.height))) : null,
       },
       now.toISOString().slice(0, 10),
     );
+
+    // Give the model everything the deadline leaves, and do not start a call that cannot finish.
+    const modelTimeoutMs =
+      deps.deadlineAt === undefined ? MODEL_TIMEOUT_MS : deps.deadlineAt - Date.now() - AFTER_MODEL_MS;
+    if (modelTimeoutMs < MIN_MODEL_MS) {
+      throw new ApiError(
+        "upstream_error",
+        "Loading the listing and its photos took too long, so the analysis was not started. Try again.",
+      );
+    }
 
     const message = await runWithFallbacks(
       run,
@@ -84,7 +108,7 @@ export async function analyzeWithClaude(input: AnalysisInput, deps: AnalyzeDeps 
         system: ANALYSIS_SYSTEM,
         messages: [{ role: "user", content: buildUserContent(factSheet, batch.photos) }],
       },
-      { timeoutMs: MODEL_TIMEOUT_MS },
+      { timeoutMs: modelTimeoutMs },
     );
     assertCompleted(message, what);
 
@@ -125,6 +149,6 @@ export async function analyzeWithClaude(input: AnalysisInput, deps: AnalyzeDeps 
       method: "claude",
     };
   } catch (error) {
-    throw toApiError(error, what);
+    throw toApiError(error, what, TIMEOUT_HINT);
   }
 }

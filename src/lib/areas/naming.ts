@@ -136,15 +136,32 @@ export function unincorporatedArea(state: string, countyBase: string, countyName
   };
 }
 
+/**
+ * Place names in the fallback come from a listings source, end up in an AI
+ * prompt and in a cache key, and are shown on the page: keep letters, digits
+ * and ordinary name punctuation ("St. Clair", "O'Fallon", "Winston-Salem"),
+ * drop everything else and bound the length.
+ */
+export function cleanPlaceName(text: string, maxLength = 60): string {
+  return text
+    .normalize("NFKC")
+    .replace(/[^\p{L}\p{M}\p{N} .'\u2019-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength)
+    .trim();
+}
+
 /** Fallback when no municipality could be resolved: the listing's postal city. */
 export function postalCityArea(city: string, state: string, county: string | null): AreaRef {
-  const st = state.trim().toUpperCase();
-  const cityName = city.trim().replace(/\s+/g, " ");
+  const st = state.replace(/[^A-Za-z ]/g, "").replace(/\s+/g, " ").trim().slice(0, 20).trim().toUpperCase();
+  const cityName = cleanPlaceName(city);
+  const countyName = county ? cleanPlaceName(county) || null : null;
   return {
-    key: `${st.toLowerCase()}|${slugify(cityName) || "unknown"}-postal`,
-    name: `${cityName || "Unknown city"}, ${st} (postal city)`,
+    key: `${slugify(st) || "us"}|${slugify(cityName) || "unknown"}-postal`,
+    name: `${cityName || "Unknown city"}${st ? `, ${st}` : ""} (postal city)`,
     kind: "postal_city",
-    county: countyDisplayName(county?.trim() || null, county?.trim() || null),
+    county: countyDisplayName(countyName, countyName),
     state: st,
     source: "listing",
   };

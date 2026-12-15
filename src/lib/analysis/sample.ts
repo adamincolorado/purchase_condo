@@ -18,7 +18,7 @@ import type {
 } from "../types";
 import { clampScore, dealRatingFor, overallScore } from "./schema";
 
-export const SAMPLE_PROMPT_VERSION = "sample-v2";
+export const SAMPLE_PROMPT_VERSION = "sample-v3";
 
 const POSITIVE_WORDS = [
   "updated",
@@ -35,8 +35,15 @@ const POSITIVE_WORDS = [
 ];
 const NEGATIVE_WORDS = ["dated", "original", "as-is", "as is", "needs", "tlc", "estate", "handyman", "worn"];
 
-function countMatches(text: string, words: readonly string[]): number {
-  return words.reduce((count, word) => count + (text.includes(word) ? 1 : 0), 0);
+/** Whole words only, so "updated" does not count as "dated". */
+function wordPatterns(words: readonly string[]): RegExp[] {
+  return words.map((word) => new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i"));
+}
+const POSITIVE_PATTERNS = wordPatterns(POSITIVE_WORDS);
+const NEGATIVE_PATTERNS = wordPatterns(NEGATIVE_WORDS);
+
+function countMatches(text: string, patterns: readonly RegExp[]): number {
+  return patterns.reduce((count, pattern) => count + (pattern.test(text) ? 1 : 0), 0);
 }
 
 function dollars(value: number): string {
@@ -207,8 +214,8 @@ function nearestRoad(roads: Partial<Record<string, NearbyFeature>> | undefined):
 function buildResult(input: AnalysisInput, photos: readonly string[]): AnalysisResult {
   const { listing, market } = input.item;
   const text = `${listing.description ?? ""} ${listing.features.join(" ")}`.toLowerCase();
-  const positives = countMatches(text, POSITIVE_WORDS);
-  const negatives = countMatches(text, NEGATIVE_WORDS);
+  const positives = countMatches(text, POSITIVE_PATTERNS);
+  const negatives = countMatches(text, NEGATIVE_PATTERNS);
   const assessment = text.includes("assessment");
   const pool = market.pool;
 
@@ -253,8 +260,11 @@ function buildResult(input: AnalysisInput, photos: readonly string[]): AnalysisR
     else locationWeaknesses.push(`Rail line ${feet(rail.distanceFt)} away; train horns can carry at night.`);
   }
   if (safetyScore === null) locationWeaknesses.push("Area safety could not be assessed.");
+  // 50 is the US average: reported crime at the national rate.
   else if (safetyScore >= 65) locationStrengths.push(`Area safety score ${safetyScore}/100, better than the US average.`);
-  else if (safetyScore < 60) locationWeaknesses.push(`Area safety score is only ${safetyScore}/100, near the US average.`);
+  else if (safetyScore < 45) {
+    locationWeaknesses.push(`Area safety score is only ${safetyScore}/100: reported crime is above the US average.`);
+  } else if (safetyScore < 60) locationWeaknesses.push(`Area safety score is ${safetyScore}/100, close to the US average.`);
   if (listing.distanceMiles <= 4) locationStrengths.push(`${listing.distanceMiles.toFixed(1)} miles from the center of your search.`);
   else if (listing.distanceMiles >= 8) {
     locationWeaknesses.push(`At the edge of your search area (${listing.distanceMiles.toFixed(1)} miles out).`);

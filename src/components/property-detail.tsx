@@ -529,7 +529,7 @@ function AreaSafety({ safety }: { safety: SafetyAssessment | null }) {
           <div className="flex flex-wrap items-center gap-3">
             <span className="font-semibold">{safety.area.name}</span>
             {safety.score === null ? (
-              <Tag tone="warn">{safety.method === "unavailable" ? "Not researched (no AI key)" : "Could not be assessed"}</Tag>
+              <Tag tone="warn">{safety.method === "unavailable" ? "Not researched" : "Could not be assessed"}</Tag>
             ) : (
               <>
                 <span className={`num inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-xs font-bold ${safety.grade ? GRADE_TONE[safety.grade] : ""}`}>{safety.grade}</span>
@@ -537,9 +537,6 @@ function AreaSafety({ safety }: { safety: SafetyAssessment | null }) {
               </>
             )}
           </div>
-          {safety.method === "unavailable" && (
-            <p className="text-xs text-ink-soft">This area was not researched because no AI key is configured. It is not blocked; decide it yourself with Allow or Block in the areas table.</p>
-          )}
           {safety.method === "sample" && <p className="text-xs text-ink-soft">Demo figures: these safety numbers are invented, not real crime statistics.</p>}
           <p>{safety.summary}</p>
           {safety.score !== null && (

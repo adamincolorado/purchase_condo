@@ -12,7 +12,9 @@
  * so 50 means "about the national average", 71 means half the national rate
  * and 29 means double it. Violent crime carries most of the weight because
  * property-crime rates are inflated wherever a small town hosts a regional
- * shopping district.
+ * shopping district. For the same reason an area is never scored on property
+ * crime alone: without a violent-crime figure it stays unscored, which flags
+ * it for the buyer's own decision instead of blocking it.
  *
  * Pure functions; safe to import anywhere.
  */
@@ -59,6 +61,20 @@ export function plausibleRate(value: number | null | undefined, kind: "violent" 
   return value;
 }
 
+/**
+ * Below these, a rate that arrives without the offense count and population
+ * behind it is more likely a per-1,000 figure than a real per-100,000 one
+ * (the US averages are about 3.5 and 17 per 1,000). A wrong unit here would
+ * make an unsafe place look like the safest in the country, so such a rate is
+ * not used. Rates computed from a count and a population are exempt: a small
+ * town really can have zero violent offenses in a year.
+ */
+const MIN_UNBACKED = { violent: 20, property: 100 };
+
+export function looksLikeWrongUnit(rate: number | null, kind: "violent" | "property", backedByCounts: boolean): boolean {
+  return rate !== null && !backedByCounts && rate < MIN_UNBACKED[kind];
+}
+
 export function gradeFor(score: number): SafetyGrade {
   if (score >= 80) return "A";
   if (score >= 65) return "B";
@@ -92,11 +108,14 @@ export function computeSafetyScore(input: ScoreInput): ScoreResult {
   const violentRatio = violent === null ? null : violent / national.violent;
   const propertyRatio = property === null ? null : property / national.property;
 
+  // Violent crime is required; property crime refines the score when it is known.
   let combined: number | null;
-  if (violentRatio !== null && propertyRatio !== null) {
+  if (violentRatio === null) {
+    combined = null;
+  } else if (propertyRatio !== null) {
     combined = VIOLENT_WEIGHT * violentRatio + PROPERTY_WEIGHT * propertyRatio;
   } else {
-    combined = violentRatio ?? propertyRatio;
+    combined = violentRatio;
   }
 
   const score = combined === null ? null : Math.round(100 / (1 + Math.pow(combined, CURVE)));
@@ -118,14 +137,14 @@ export function reconcileRate(
   statedPer100k: number | null,
   count: number | null,
   population: number | null,
-): { rate: number | null; corrected: boolean } {
+): { rate: number | null; corrected: boolean; backedByCounts: boolean } {
   const derived =
     count !== null && population !== null && population > 0 && count >= 0 ? (count / population) * 100_000 : null;
-  if (derived === null) return { rate: statedPer100k, corrected: false };
-  if (statedPer100k === null) return { rate: Math.round(derived * 10) / 10, corrected: false };
+  if (derived === null) return { rate: statedPer100k, corrected: false, backedByCounts: false };
+  if (statedPer100k === null) return { rate: Math.round(derived * 10) / 10, corrected: false, backedByCounts: true };
   const disagreement = Math.abs(derived - statedPer100k) / Math.max(derived, statedPer100k, 1);
-  if (disagreement > 0.25) return { rate: Math.round(derived * 10) / 10, corrected: true };
-  return { rate: statedPer100k, corrected: false };
+  if (disagreement > 0.25) return { rate: Math.round(derived * 10) / 10, corrected: true, backedByCounts: true };
+  return { rate: statedPer100k, corrected: false, backedByCounts: true };
 }
 
 /** Rates from very small populations swing wildly on a handful of incidents. */

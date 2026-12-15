@@ -72,10 +72,14 @@ for (const [network, prefix] of [
   NON_PUBLIC.addSubnet(network, prefix, "ipv4");
 }
 for (const [network, prefix] of [
-  ["::", 127], // unspecified and loopback
-  ["64:ff9b::", 96],
+  ["::", 96], // unspecified, loopback and the old "IPv4-compatible" form (::10.0.0.1)
+  ["64:ff9b::", 96], // NAT64: an IPv4 address in IPv6 clothing
+  ["64:ff9b:1::", 48], // local-use NAT64
   ["100::", 64],
+  ["2001::", 23], // protocol assignments, including Teredo tunnels (2001::/32)
   ["2001:db8::", 32],
+  ["2002::", 16], // 6to4: embeds an IPv4 address
+  ["3fff::", 20], // documentation
   ["fc00::", 7],
   ["fe80::", 10],
   ["ff00::", 8],
@@ -178,7 +182,8 @@ async function download(url: string, signal: AbortSignal, userAgent: string, res
       await response.body?.cancel().catch(() => undefined);
       throw new Error(`HTTP ${response.status}`);
     }
-    const type = response.headers.get("content-type") ?? "";
+    // Media types are case-insensitive.
+    const type = (response.headers.get("content-type") ?? "").trim().toLowerCase();
     if (type && !type.startsWith("image/") && !type.startsWith("application/octet-stream")) {
       await response.body?.cancel().catch(() => undefined);
       throw new Error(`not an image (${type.split(";")[0]})`);
@@ -246,7 +251,14 @@ async function prepareOne(
  */
 export async function preparePhotos(
   photoUrls: readonly string[],
-  options: { listingId: string; maxPhotos?: number; maxEdgePx?: number; resolveHost?: HostResolver },
+  options: {
+    listingId: string;
+    maxPhotos?: number;
+    maxEdgePx?: number;
+    resolveHost?: HostResolver;
+    /** Shorter overall time limit than the default, in milliseconds. */
+    timeoutMs?: number;
+  },
 ): Promise<PhotoBatch> {
   const config = getConfig();
   const maxPhotos = options.maxPhotos ?? config.maxPhotosPerListing;
@@ -254,7 +266,7 @@ export async function preparePhotos(
   const wanted = [...new Set(photoUrls)].slice(0, maxPhotos);
   if (wanted.length === 0) return { photos: [], attempted: 0, failed: 0 };
 
-  const deadline = AbortSignal.timeout(TOTAL_TIMEOUT_MS);
+  const deadline = AbortSignal.timeout(Math.max(1_000, Math.min(TOTAL_TIMEOUT_MS, options.timeoutMs ?? TOTAL_TIMEOUT_MS)));
   const results = await mapLimit(wanted, FETCH_CONCURRENCY, (url) =>
     prepareOne(url, maxEdgePx, deadline, config.userAgent, options.resolveHost ?? systemResolver),
   );

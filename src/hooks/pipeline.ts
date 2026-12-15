@@ -32,7 +32,8 @@ export interface PipelineActions {
   stop(): void;
   retryAreas(): void;
   retryGeo(): void;
-  retrySafety(areaKey: string): void;
+  /** Run the safety check of one area again; `refresh` researches it anew instead of reusing the stored result. */
+  retrySafety(areaKey: string, options?: { refresh?: boolean }): void;
   /** Re-run every check that has not completed (after Stop or failures). */
   resume(): void;
   /** Start analyses for every eligible, never-analyzed listing (explicit user action). */
@@ -57,12 +58,23 @@ function describe(error: unknown): { code: string; message: string; retryAfterSe
   return { code: "internal", message: error instanceof Error ? error.message : "Something went wrong." };
 }
 
-/** One automatic retry for transient failures. */
-async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
+/** Failures of a free data lookup that usually pass on their own. */
+const RETRY_FREE_CALL: readonly string[] = ["network", "upstream_error", "internal"];
+/**
+ * For calls that can spend money (safety research, property analysis): only a
+ * dropped connection, or a failure the server reports before any paid work.
+ * The server runs one paid job per item and hands a retry its result. An AI
+ * failure (`ai_error`) or an unexplained server error is never repeated
+ * automatically, because the failed attempt may already have been billed.
+ */
+const RETRY_PAID_CALL: readonly string[] = ["network", "upstream_error"];
+
+/** One automatic retry for the failure codes in `codes`. */
+async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal, codes: readonly string[] = RETRY_FREE_CALL): Promise<T> {
   try {
     return await fn();
   } catch (error) {
-    if (error instanceof ApiClientError && ["network", "upstream_error", "ai_error", "internal"].includes(error.code) && !signal.aborted) {
+    if (error instanceof ApiClientError && codes.includes(error.code) && !signal.aborted) {
       await sleep(1200);
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
       return fn();
@@ -78,6 +90,8 @@ export function createPipeline(): Pipeline {
   const inflight = new Set<string>();
   const safetyQueue: string[] = [];
   const safetySource = new Map<string, ListingArea>();
+  /** Areas whose next safety run should research anew ("Research again"). */
+  const safetyRefresh = new Set<string>();
   let safetyActive = 0;
   let scheduling = false;
   let unsubscribe: (() => void) | null = null;
@@ -91,6 +105,7 @@ export function createPipeline(): Pipeline {
     inflight.clear();
     safetyQueue.length = 0;
     safetySource.clear();
+    safetyRefresh.clear();
   }
 
   /** Handles errors common to every call; returns true when it consumed the error. */
@@ -126,7 +141,8 @@ export function createPipeline(): Pipeline {
         status: { phase: "ready", data, error: null },
         params: s.restored.params ? s.params : data.defaults.search,
         settings: s.restored.settings ? s.settings : data.defaults.filters,
-        aiBlocked: data.ai.configured ? null : s.aiBlocked,
+        // The server says up front when paid AI calls are switched off; otherwise a working key clears an old block.
+        aiBlocked: data.ai.blockedReason ?? (data.ai.configured ? null : s.aiBlocked),
       }));
     } catch (error) {
       if (handleCommon(error)) return;
@@ -146,23 +162,14 @@ export function createPipeline(): Pipeline {
     setStage("areasStage", { state: "running", total: byId.size, done: Object.keys(get().areas).length, message: undefined });
     const failures: string[] = [];
     await mapLimit(chunk(ids, AREAS_BATCH_SIZE), 2, async (batch) => {
-      const points = batch.flatMap((id) => {
-        const l = byId.get(id)?.listing;
-        if (!l) return [];
-        return [
-          {
-            id,
-            lat: l.location.lat,
-            lng: l.location.lng,
-            city: l.address.city,
-            state: l.address.state,
-            zip: l.address.zip,
-            county: l.address.county,
-          },
-        ];
+      // The signed listings themselves: the server takes place names only from data it issued.
+      const items = batch.flatMap((id) => {
+        const item = byId.get(id);
+        return item ? [item] : [];
       });
+      if (items.length === 0) return;
       try {
-        const res = await withRetry(() => api.areas(points, signal), signal);
+        const res = await withRetry(() => api.areas(items, signal), signal);
         if (signal.aborted) return;
         set((s) => ({ areas: { ...s.areas, ...res.results } }));
         addWarnings(res.warnings);
@@ -203,22 +210,37 @@ export function createPipeline(): Pipeline {
   }
 
   async function runSafety(key: string, la: ListingArea, signal: AbortSignal): Promise<void> {
+    const refresh = safetyRefresh.delete(key);
+    // A fresh look replaces the assessment on screen; if someone else has already replaced it, theirs is returned.
+    const replaces = refresh ? get().safety[key]?.assessedAt : undefined;
     set((s) => ({ safetyRuns: { ...s.safetyRuns, [key]: { state: "running", startedAt: Date.now() } } }));
-    try {
-      const res = await withRetry(() => api.safety(la, { signal }), signal);
-      if (signal.aborted) return;
-      set((s) => ({
-        safety: { ...s.safety, [key]: res.assessment },
-        safetyRuns: { ...s.safetyRuns, [key]: { state: "done" } },
-      }));
-    } catch (error) {
-      if (handleCommon(error)) return;
-      const d = describe(error);
-      if (d.code === "invalid_signature") {
-        markStale();
+    let waits = 0;
+    for (;;) {
+      try {
+        const res = await withRetry(() => api.safety(la, { refresh: refresh || undefined, replaces, signal }), signal, RETRY_PAID_CALL);
+        if (signal.aborted) return;
+        set((s) => ({
+          safety: { ...s.safety, [key]: res.assessment },
+          safetyRuns: { ...s.safetyRuns, [key]: { state: "done" } },
+        }));
+        return;
+      } catch (error) {
+        if (handleCommon(error)) return;
+        const d = describe(error);
+        // Another request is researching this area, or the AI provider asked for a pause.
+        if (d.code === "rate_limited" && waits < MAX_RATE_LIMIT_RETRIES) {
+          waits++;
+          await sleep((d.retryAfterSeconds ?? DEFAULT_RETRY_SECONDS) * 1000);
+          if (signal.aborted) return;
+          continue;
+        }
+        if (d.code === "invalid_signature") {
+          markStale();
+          return;
+        }
+        set((s) => ({ safetyRuns: { ...s.safetyRuns, [key]: { state: "failed", message: d.message } } }));
         return;
       }
-      set((s) => ({ safetyRuns: { ...s.safetyRuns, [key]: { state: "failed", message: d.message } } }));
     }
   }
 
@@ -381,11 +403,14 @@ export function createPipeline(): Pipeline {
     void runGeo(ids, controller.signal);
   }
 
-  function retrySafety(areaKey: string): void {
+  function retrySafety(areaKey: string, options: { refresh?: boolean } = {}): void {
     const s = get();
+    const state = s.safetyRuns[areaKey]?.state;
+    if (state === "queued" || state === "running") return;
     const la = safetySource.get(areaKey) ?? Object.values(s.areas).find((a) => a.area.key === areaKey);
     if (!la) return;
     safetySource.set(areaKey, la);
+    if (options.refresh) safetyRefresh.add(areaKey);
     set((st) => ({ safetyRuns: { ...st.safetyRuns, [areaKey]: { state: "queued" } } }));
     safetyQueue.push(areaKey);
     pumpSafety();
@@ -440,6 +465,8 @@ export function createPipeline(): Pipeline {
           area,
           safety: area ? (s.safety[area.area.key] ?? null) : null,
           force: force || undefined,
+          // A re-run replaces the analysis on screen; if someone else has already replaced it, theirs is returned.
+          replaces: force ? s.analyses[id]?.analyzedAt : undefined,
         };
         try {
           const res = await api.analyze(payload, signal);
@@ -475,7 +502,7 @@ export function createPipeline(): Pipeline {
             setJob(id, { state: "running", force });
             continue;
           }
-          if (["network", "upstream_error", "ai_error"].includes(d.code) && !transientRetried) {
+          if (RETRY_PAID_CALL.includes(d.code) && !transientRetried) {
             transientRetried = true;
             await sleep(1500);
             if (signal.aborted) return;
@@ -585,7 +612,7 @@ export function createPipeline(): Pipeline {
     const s = get();
     if (s.jobs[listingId]?.state === "queued" || s.jobs[listingId]?.state === "running") return;
     set((st) => ({
-      aiBlocked: st.status.data?.ai.configured ? null : st.aiBlocked,
+      aiBlocked: st.status.data?.ai.configured && !st.status.data.ai.blockedReason ? null : st.aiBlocked,
       jobs: { ...st.jobs, [listingId]: { state: "queued", force: options.force === true } },
     }));
   }

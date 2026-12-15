@@ -58,6 +58,52 @@ describe.each(backends)("Store over %s", (_name, make) => {
     expect(await store.getMany([])).toEqual([]);
   });
 
+  it("increment counts from 1 and the count reads back as a number", async () => {
+    const store = new Store(make());
+    expect(await store.increment("n", 60)).toBe(1);
+    expect(await store.increment("n", 60)).toBe(2);
+    expect(await store.get<number>("n")).toBe(2);
+    expect(await store.increment("other", 60)).toBe(1);
+  });
+
+  it("increment loses no update when many callers race", async () => {
+    const store = new Store(make());
+    const counts = await Promise.all(Array.from({ length: 40 }, () => store.increment("race", 60)));
+    expect([...counts].sort((a, b) => a - b)).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
+    expect(await store.get<number>("race")).toBe(40);
+  });
+
+  it("a counter expires a fixed time after it was created", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-03-10T00:00:00Z"));
+    const store = new Store(make());
+    await store.increment("n", 100);
+    vi.setSystemTime(new Date("2026-03-10T00:01:00Z"));
+    expect(await store.increment("n", 100)).toBe(2);
+    vi.setSystemTime(new Date("2026-03-10T00:01:41Z"));
+    expect(await store.increment("n", 100)).toBe(1);
+  });
+
+  it("acquire gives a lock to exactly one of many racing callers", async () => {
+    const store = new Store(make());
+    const results = await Promise.all(Array.from({ length: 20 }, () => store.acquire("lock:x", 60)));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await store.acquire("lock:x", 60)).toBe(false);
+    expect(await store.acquire("lock:y", 60)).toBe(true);
+  });
+
+  it("a lock can be taken again after release or expiry", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-03-10T00:00:00Z"));
+    const store = new Store(make());
+    expect(await store.acquire("lock:x", 30)).toBe(true);
+    await store.delete("lock:x");
+    expect(await store.acquire("lock:x", 30)).toBe(true);
+    expect(await store.acquire("lock:x", 30)).toBe(false);
+    vi.setSystemTime(new Date("2026-03-10T00:00:31Z"));
+    expect(await store.acquire("lock:x", 30)).toBe(true);
+  });
+
   it("expires entries after their TTL", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
@@ -131,8 +177,14 @@ describe("Store error handling", () => {
     const fail = async () => {
       throw new Error("backend down");
     };
-    return { kind: "redis", persistent: true, get: fail, getMany: fail, set: fail, delete: fail };
+    return { kind: "redis", persistent: true, get: fail, getMany: fail, set: fail, delete: fail, increment: fail, setIfAbsent: fail };
   }
+
+  it("does NOT swallow errors from the counter and the lock, which guard paid work", async () => {
+    const store = new Store(failingBackend());
+    await expect(store.increment("budget", 60)).rejects.toThrow("backend down");
+    await expect(store.acquire("lock", 60)).rejects.toThrow("backend down");
+  });
 
   it("swallows backend errors: reads are misses, writes report false", async () => {
     const store = new Store(failingBackend());
@@ -157,6 +209,8 @@ describe("Store error handling", () => {
       getMany: async () => ["1"],
       set: async () => {},
       delete: async () => {},
+      increment: async () => 1,
+      setIfAbsent: async () => true,
     };
     expect(await new Store(backend).getMany(["a", "b", "c"])).toEqual([1, null, null]);
   });

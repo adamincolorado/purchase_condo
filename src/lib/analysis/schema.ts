@@ -78,11 +78,24 @@ export function overallScore(scores: { deal: number; unit: number; property: num
   );
 }
 
+/**
+ * One bullet as plain text: the list marker the model may have typed ("- ",
+ * "* ", "• ", "1. ") and markdown bold markers are removed. A minus sign that
+ * belongs to a number ("-12% versus the median") is kept.
+ */
+function cleanBulletText(raw: string): string {
+  return raw
+    .replace(/^\s*(?:[*•]\s*(?!\*)|-\s+|-(?=[A-Za-z])|\d{1,2}[.)]\s+)/, "")
+    .replace(/\*\*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function cleanBullets(items: readonly string[], max = MAX_BULLETS): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of items) {
-    const text = raw.replace(/^\s*[-*•]\s*/, "").trim();
+    const text = cleanBulletText(raw);
     const key = text.toLowerCase();
     if (!text || seen.has(key)) continue;
     seen.add(key);

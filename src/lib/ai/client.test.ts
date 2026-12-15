@@ -205,11 +205,19 @@ describe("toApiError", () => {
     expect(mapped.message).toMatch(/MODEL/);
   });
 
-  it("maps a connection timeout to upstream_error 'took too long' (not the generic connection message)", () => {
+  it("maps a model timeout to ai_error: the tokens generated before the limit are billed, so the browser must not repeat it", () => {
     const mapped = toApiError(new Anthropic.APIConnectionTimeoutError(), "analyze it");
-    expect(mapped.code).toBe("upstream_error");
-    expect(mapped.message).toMatch(/too long/);
+    expect(mapped.code).toBe("ai_error");
+    expect(mapped.message).toMatch(/did not finish in time/);
     expect(mapped.message).toContain("analyze it");
+    expect(mapped.message).toMatch(/nothing was saved/);
+  });
+
+  it("appends the caller's advice to a timeout, and only to a timeout", () => {
+    const hint = "Lower ANALYSIS_EFFORT.";
+    expect(toApiError(new Anthropic.APIConnectionTimeoutError(), "analyze it", hint).message).toMatch(/nothing was saved\. Lower ANALYSIS_EFFORT\.$/);
+    expect(toApiError(new Anthropic.APIConnectionError({ message: "down" }), "analyze it", hint).message).not.toContain(hint);
+    expect(toApiError(new Error("weird"), "analyze it", hint).message).not.toContain(hint);
   });
 
   it("maps a user abort to upstream_error 'cancelled'", () => {
@@ -230,11 +238,59 @@ describe("toApiError", () => {
     expect(mapped.retryAfterSeconds).toBe(30);
   });
 
+  it("maps a failure on the provider's side (5xx) to upstream_error: nothing was generated and trying again is reasonable", () => {
+    for (const status of [500, 502, 503]) {
+      const mapped = toApiError(new Anthropic.InternalServerError(status, {}, "kaboom", headers()), "w");
+      expect(mapped.code).toBe("upstream_error");
+      expect(mapped.message).toContain(String(status));
+      // The provider's internal detail is not passed on.
+      expect(mapped.message).not.toContain("kaboom");
+    }
+  });
+
+  it("maps a request the provider rejects outright (400, 402, 422) to not_configured, so the queue stops instead of failing every property", () => {
+    const rejected = toApiError(badRequest("Your credit balance is too low to access the API"), "analyze it");
+    expect(rejected.code).toBe("not_configured");
+    expect(rejected.message).toContain("400");
+    expect(rejected.message).toContain("analyze it");
+    // The provider's reason is shown, ending in a full stop, followed by what to check.
+    expect(rejected.message).toContain("Your credit balance is too low to access the API.");
+    expect(rejected.message).toMatch(/Nothing was charged/);
+    expect(rejected.message).toMatch(/ANALYSIS_MODEL/);
+    for (const status of [402, 422]) {
+      expect(toApiError(new Anthropic.APIError(status, {}, "no", headers()), "w").code).toBe("not_configured");
+    }
+  });
+
+  it("shortens a very long provider message and copes with an empty one", () => {
+    const long = toApiError(badRequest(`${"x".repeat(2_000)} tail`), "w");
+    expect(long.message.length).toBeLessThan(700);
+    expect(long.message).not.toContain("tail");
+    const empty = toApiError(new Anthropic.APIError(400, {}, "   ", headers()), "w");
+    expect(empty.message).not.toMatch(/undefined|null/);
+    // Either the SDK's own wording or "no reason given": a reason is always shown.
+    expect(empty.message).toMatch(/\(HTTP 400\): \S/);
+  });
+
+  it("shows the provider's message from the response body, not the SDK's bracketed status line", () => {
+    const body = { type: "error", error: { type: "invalid_request_error", message: "effort is not supported by this model" }, request_id: "req_123" };
+    const mapped = toApiError(new Anthropic.BadRequestError(400, body, undefined, headers({ "request-id": "req_123" })), "analyze it");
+    expect(mapped.message).toContain("(HTTP 400): effort is not supported by this model.");
+    expect(mapped.message).not.toContain("req_123");
+    expect(mapped.message).not.toContain("{");
+  });
+
+  it("treats a billing error as not_configured whatever its status", () => {
+    const body = { type: "error", error: { type: "billing_error", message: "Billing is not set up" } };
+    const mapped = toApiError(new Anthropic.APIError(403 as number, body, undefined, headers()), "w");
+    expect(mapped.code).toBe("not_configured");
+    expect(mapped.message).toContain("Billing is not set up.");
+  });
+
   it("maps other API errors to ai_error with the status", () => {
-    const mapped = toApiError(new Anthropic.InternalServerError(500, {}, "kaboom", headers()), "w");
-    expect(mapped.code).toBe("ai_error");
-    expect(mapped.message).toContain("500");
-    expect(toApiError(badRequest("bad body"), "w").code).toBe("ai_error");
+    const tooLarge = toApiError(new Anthropic.APIError(413, {}, "request too large", headers()), "w");
+    expect(tooLarge.code).toBe("ai_error");
+    expect(tooLarge.message).toContain("413");
     expect(toApiError(new Anthropic.APIError(undefined, undefined, "odd", undefined), "w").message).toContain("HTTP ?");
   });
 
@@ -303,8 +359,7 @@ describe("usage and cost", () => {
     expect(estimateCostUsd("some-future-model", { inputTokens: 10, outputTokens: 10, webSearches: 0 })).toBeNull();
   });
 
-  // Low severity: the price table is a plain object, so an inherited property name looks like a known model.
-  it.fails("estimateCostUsd is null for model names that collide with Object.prototype", () => {
+  it("estimateCostUsd is null for model names that collide with Object.prototype", () => {
     expect(estimateCostUsd("constructor", { inputTokens: 10, outputTokens: 10, webSearches: 0 })).toBeNull();
     expect(estimateCostUsd("toString", { inputTokens: 10, outputTokens: 10, webSearches: 0 })).toBeNull();
   });

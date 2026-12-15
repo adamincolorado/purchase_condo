@@ -6,7 +6,7 @@ const limits = { maxPhotosPerListing: 8, maxAnalysesPerRun: 5, analyzeConcurrenc
 
 export const FIXTURE_STATUS_DEMO: AppStatus = {
   provider: { id: "sample", label: "Sample data", isDemo: true },
-  ai: { configured: true, model: "fixture-model" },
+  ai: { configured: true, model: "fixture-model", blockedReason: null },
   store: { kind: "memory", persistent: false },
   auth: { enabled: false },
   limits,
@@ -16,7 +16,7 @@ export const FIXTURE_STATUS_DEMO: AppStatus = {
 
 export const FIXTURE_STATUS_LIVE: AppStatus = {
   provider: { id: "realtor", label: "Realtor listings", isDemo: false },
-  ai: { configured: true, model: "fixture-model" },
+  ai: { configured: true, model: "fixture-model", blockedReason: null },
   store: { kind: "redis", persistent: true },
   auth: { enabled: true },
   limits: { ...limits, maxAnalysesPerRun: 10 },
@@ -26,7 +26,7 @@ export const FIXTURE_STATUS_LIVE: AppStatus = {
 
 export const FIXTURE_STATUS_NO_AI: AppStatus = {
   ...FIXTURE_STATUS_LIVE,
-  ai: { configured: false, model: "" },
+  ai: { configured: false, model: "", blockedReason: null },
   store: { kind: "file", persistent: false },
   warnings: ["No analysis key is configured, so properties cannot be analyzed.", "Cached analyses are stored in memory and can vanish between requests."],
 };

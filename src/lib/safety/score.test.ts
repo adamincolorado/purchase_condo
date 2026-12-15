@@ -3,6 +3,7 @@ import {
   capConfidenceForPopulation,
   computeSafetyScore,
   gradeFor,
+  looksLikeWrongUnit,
   nationalRatesFor,
   plausibleRate,
   reconcileRate,
@@ -120,13 +121,23 @@ describe("computeSafetyScore", () => {
     for (let i = 1; i < scores.length; i++) expect(scores[i]).toBeLessThan(scores[i - 1]);
   });
 
-  it("scores from violent crime alone when property is missing, and the reverse", () => {
+  it("scores from violent crime alone when property crime is missing", () => {
     const violentOnly = computeSafetyScore({ violentCrimePer100k: national.violent, propertyCrimePer100k: null, dataYear: year });
     expect(violentOnly.score).toBe(50);
+    expect(violentOnly.grade).toBe("C");
     expect(violentOnly.propertyVsNational).toBeNull();
+  });
+
+  it("never scores an area on property crime alone: without a violent-crime figure it stays unscored", () => {
+    // A shopping district inflates property crime; on its own it would block a quiet town.
     const propertyOnly = computeSafetyScore({ violentCrimePer100k: null, propertyCrimePer100k: national.property * 2, dataYear: year });
-    expect(propertyOnly.score).toBe(29);
+    expect(propertyOnly.score).toBeNull();
+    expect(propertyOnly.grade).toBeNull();
     expect(propertyOnly.violentVsNational).toBeNull();
+    // The ratio is still reported, so the page can show what is known.
+    expect(propertyOnly.propertyVsNational).toBe(2);
+    // Very low property crime does not earn a score either.
+    expect(computeSafetyScore({ violentCrimePer100k: null, propertyCrimePer100k: 100, dataYear: year }).score).toBeNull();
   });
 
   it("returns an all-null result with no usable rates", () => {
@@ -135,9 +146,15 @@ describe("computeSafetyScore", () => {
   });
 
   it("treats implausible rates as missing (data errors) instead of scoring them", () => {
+    // An impossible violent rate is dropped, which leaves property crime alone: not enough for a score.
     const result = computeSafetyScore({ violentCrimePer100k: 90_000, propertyCrimePer100k: national.property, dataYear: year });
     expect(result.violentVsNational).toBeNull();
-    expect(result.score).toBe(50);
+    expect(result.propertyVsNational).toBe(1);
+    expect(result.score).toBeNull();
+    // An impossible property rate is dropped and the violent rate still scores.
+    const violentKept = computeSafetyScore({ violentCrimePer100k: national.violent, propertyCrimePer100k: 900_000, dataYear: year });
+    expect(violentKept.propertyVsNational).toBeNull();
+    expect(violentKept.score).toBe(50);
     expect(computeSafetyScore({ violentCrimePer100k: 90_000, propertyCrimePer100k: 900_000, dataYear: year }).score).toBeNull();
     expect(computeSafetyScore({ violentCrimePer100k: -5, propertyCrimePer100k: null, dataYear: year }).score).toBeNull();
   });
@@ -157,41 +174,71 @@ describe("computeSafetyScore", () => {
 });
 
 describe("reconcileRate", () => {
-  it("keeps the stated rate when count and population are unknown", () => {
-    expect(reconcileRate(400, null, null)).toEqual({ rate: 400, corrected: false });
-    expect(reconcileRate(400, 10, null)).toEqual({ rate: 400, corrected: false });
-    expect(reconcileRate(400, null, 1000)).toEqual({ rate: 400, corrected: false });
-    expect(reconcileRate(null, null, null)).toEqual({ rate: null, corrected: false });
+  it("keeps the stated rate when count and population are unknown, and says it is not backed by counts", () => {
+    expect(reconcileRate(400, null, null)).toEqual({ rate: 400, corrected: false, backedByCounts: false });
+    expect(reconcileRate(400, 10, null)).toEqual({ rate: 400, corrected: false, backedByCounts: false });
+    expect(reconcileRate(400, null, 1000)).toEqual({ rate: 400, corrected: false, backedByCounts: false });
+    expect(reconcileRate(null, null, null)).toEqual({ rate: null, corrected: false, backedByCounts: false });
   });
 
   it("derives the rate from count and population when none is stated, without flagging a correction", () => {
-    expect(reconcileRate(null, 50, 10_000)).toEqual({ rate: 500, corrected: false });
+    expect(reconcileRate(null, 50, 10_000)).toEqual({ rate: 500, corrected: false, backedByCounts: true });
   });
 
   it("keeps a stated rate that agrees with its count and population (within 25%)", () => {
-    expect(reconcileRate(520, 50, 10_000)).toEqual({ rate: 520, corrected: false });
-    expect(reconcileRate(450, 50, 10_000)).toEqual({ rate: 450, corrected: false });
+    expect(reconcileRate(520, 50, 10_000)).toEqual({ rate: 520, corrected: false, backedByCounts: true });
+    expect(reconcileRate(450, 50, 10_000)).toEqual({ rate: 450, corrected: false, backedByCounts: true });
   });
 
   it("recalculates and flags a rate that disagrees, e.g. per 1,000 mistaken for per 100,000", () => {
-    expect(reconcileRate(5, 50, 10_000)).toEqual({ rate: 500, corrected: true });
-    expect(reconcileRate(50_000, 50, 10_000)).toEqual({ rate: 500, corrected: true });
+    expect(reconcileRate(5, 50, 10_000)).toEqual({ rate: 500, corrected: true, backedByCounts: true });
+    expect(reconcileRate(50_000, 50, 10_000)).toEqual({ rate: 500, corrected: true, backedByCounts: true });
   });
 
   it("ignores a zero or negative population and a negative count", () => {
-    expect(reconcileRate(400, 10, 0)).toEqual({ rate: 400, corrected: false });
-    expect(reconcileRate(400, 10, -5)).toEqual({ rate: 400, corrected: false });
-    expect(reconcileRate(400, -1, 1000)).toEqual({ rate: 400, corrected: false });
+    expect(reconcileRate(400, 10, 0)).toEqual({ rate: 400, corrected: false, backedByCounts: false });
+    expect(reconcileRate(400, 10, -5)).toEqual({ rate: 400, corrected: false, backedByCounts: false });
+    expect(reconcileRate(400, -1, 1000)).toEqual({ rate: 400, corrected: false, backedByCounts: false });
   });
 
   it("handles a count of zero", () => {
-    expect(reconcileRate(null, 0, 10_000)).toEqual({ rate: 0, corrected: false });
+    expect(reconcileRate(null, 0, 10_000)).toEqual({ rate: 0, corrected: false, backedByCounts: true });
     // A stated rate of 300 against zero offenses is a clear disagreement.
-    expect(reconcileRate(300, 0, 10_000)).toEqual({ rate: 0, corrected: true });
+    expect(reconcileRate(300, 0, 10_000)).toEqual({ rate: 0, corrected: true, backedByCounts: true });
   });
 
   it("rounds the derived rate to one decimal", () => {
-    expect(reconcileRate(null, 1, 3)).toEqual({ rate: 33_333.3, corrected: false });
+    expect(reconcileRate(null, 1, 3)).toEqual({ rate: 33_333.3, corrected: false, backedByCounts: true });
+  });
+});
+
+describe("looksLikeWrongUnit", () => {
+  it("flags a bare rate too low to be per 100,000 (it is probably per 1,000)", () => {
+    // 3.6 violent offenses per 1,000 residents is the US average; read as per 100,000 it would be the safest place in the country.
+    expect(looksLikeWrongUnit(3.6, "violent", false)).toBe(true);
+    expect(looksLikeWrongUnit(19.9, "violent", false)).toBe(true);
+    expect(looksLikeWrongUnit(17, "property", false)).toBe(true);
+    expect(looksLikeWrongUnit(99.9, "property", false)).toBe(true);
+    expect(looksLikeWrongUnit(0, "violent", false)).toBe(true);
+  });
+
+  it("accepts a bare rate in the normal per-100,000 range", () => {
+    expect(looksLikeWrongUnit(20, "violent", false)).toBe(false);
+    expect(looksLikeWrongUnit(364, "violent", false)).toBe(false);
+    expect(looksLikeWrongUnit(100, "property", false)).toBe(false);
+    expect(looksLikeWrongUnit(1900, "property", false)).toBe(false);
+  });
+
+  it("trusts a low rate that was computed from an offense count and a population", () => {
+    // A small town really can have no violent offenses in a year.
+    expect(looksLikeWrongUnit(0, "violent", true)).toBe(false);
+    expect(looksLikeWrongUnit(8.3, "violent", true)).toBe(false);
+    expect(looksLikeWrongUnit(40, "property", true)).toBe(false);
+  });
+
+  it("has nothing to say about a missing rate", () => {
+    expect(looksLikeWrongUnit(null, "violent", false)).toBe(false);
+    expect(looksLikeWrongUnit(null, "property", true)).toBe(false);
   });
 });
 

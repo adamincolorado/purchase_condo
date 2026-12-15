@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import type { StatusResponse } from "@/lib/api/contracts";
 import { ok, route } from "@/lib/api/server";
+import { paidCallsBlockedReason } from "@/lib/budget";
 import { getConfig, hasAi } from "@/lib/config";
 import { DEFAULT_FILTERS, DEFAULT_SEARCH } from "@/lib/defaults";
 import { getGeoCoverage } from "@/lib/geo";
@@ -23,9 +24,13 @@ const status = route("status", async () => {
       "ANTHROPIC_API_KEY is not set: area safety cannot be researched and properties cannot be analyzed. Highway and rail filtering still work.",
     );
   }
-  if (!store.persistent && config.isVercel) {
+  // With a key but nowhere to save results, paid AI calls are refused: the page shows this reason up front.
+  const blockedReason = aiConfigured && !provider.isDemo ? paidCallsBlockedReason(config, store) : null;
+  if (!blockedReason && !store.persistent && config.isVercel) {
     warnings.push(
-      "No Redis store is connected, so finished analyses are only remembered by this browser and may be paid for again elsewhere. Add Upstash Redis from the Vercel Marketplace.",
+      config.allowUnsavedResults && aiConfigured
+        ? "ALLOW_UNSAVED_RESULTS is on and no Redis store is connected: area research and analyses are only remembered by this browser, so the same work can be paid for again after a redeploy or from another device, and the daily AI limits are not reliable. Add Upstash Redis from the Vercel Marketplace (Storage tab)."
+        : "No Redis store is connected, so nothing is remembered between visits. Add Upstash Redis from the Vercel Marketplace (Storage tab).",
     );
   }
   if (!config.appPassword && config.isVercel && (aiConfigured || config.rapidApiKey)) {
@@ -40,7 +45,7 @@ const status = route("status", async () => {
 
   return ok<StatusResponse>({
     provider: { id: provider.id, label: provider.label, isDemo: provider.isDemo },
-    ai: { configured: aiConfigured, model: config.analysisModel },
+    ai: { configured: aiConfigured, model: config.analysisModel, blockedReason },
     store: { kind: store.kind, persistent: store.persistent },
     auth: { enabled: Boolean(config.appPassword) },
     limits: {

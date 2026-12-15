@@ -107,21 +107,27 @@ describe("geoRequestSchema", () => {
 });
 
 describe("areasRequestSchema", () => {
-  const areaPoint = (i: number) => ({ ...point(i), city: "Painesville", state: "OH", zip: "44077" });
+  // The areas route takes the signed listings themselves, so the place names it uses are the server's own.
+  const item = (i: number) => ({ sig: `sig${i}`, id: `id${i}`, address: { city: "Painesville", state: "OH", zip: "44077" } });
 
-  it("accepts a full batch (county optional and nullable) and rejects oversize", () => {
-    expect(areasRequestSchema.safeParse({ points: Array.from({ length: AREAS_BATCH_SIZE }, (_, i) => areaPoint(i)) }).success).toBe(true);
-    expect(areasRequestSchema.safeParse({ points: Array.from({ length: AREAS_BATCH_SIZE + 1 }, (_, i) => areaPoint(i)) }).success).toBe(false);
-    expect(areasRequestSchema.safeParse({ points: [] }).success).toBe(false);
-    expect(areasRequestSchema.safeParse({ points: [{ ...areaPoint(1), county: null }] }).success).toBe(true);
-    expect(areasRequestSchema.safeParse({ points: [{ ...areaPoint(1), county: "Lake" }] }).success).toBe(true);
+  it("accepts a full batch of signed listings and rejects an empty or oversize one", () => {
+    expect(areasRequestSchema.safeParse({ items: Array.from({ length: AREAS_BATCH_SIZE }, (_, i) => item(i)) }).success).toBe(true);
+    expect(areasRequestSchema.safeParse({ items: Array.from({ length: AREAS_BATCH_SIZE + 1 }, (_, i) => item(i)) }).success).toBe(false);
+    expect(areasRequestSchema.safeParse({ items: [] }).success).toBe(false);
+    expect(areasRequestSchema.safeParse({}).success).toBe(false);
   });
 
-  it("bounds text fields", () => {
-    expect(areasRequestSchema.safeParse({ points: [{ ...areaPoint(1), city: "x".repeat(121) }] }).success).toBe(false);
-    expect(areasRequestSchema.safeParse({ points: [{ ...areaPoint(1), state: "x".repeat(41) }] }).success).toBe(false);
-    expect(areasRequestSchema.safeParse({ points: [{ ...areaPoint(1), zip: "x".repeat(13) }] }).success).toBe(false);
-    expect(areasRequestSchema.safeParse({ points: [{ ...point(1) }] }).success).toBe(false);
+  it("requires a signature on every item and keeps the other fields", () => {
+    const parsed = areasRequestSchema.safeParse({ items: [item(1)] });
+    expect(parsed.data?.items[0]).toEqual(item(1));
+    expect(areasRequestSchema.safeParse({ items: [{ ...item(1), sig: "" }] }).success).toBe(false);
+    expect(areasRequestSchema.safeParse({ items: [{ id: "id1" }] }).success).toBe(false);
+    expect(areasRequestSchema.safeParse({ items: [item(1), "nope"] }).success).toBe(false);
+  });
+
+  it("no longer accepts unsigned points typed by the browser", () => {
+    const typed = { ...point(1), city: "Painesville", state: "OH", zip: "44077" };
+    expect(areasRequestSchema.safeParse({ points: [typed] }).success).toBe(false);
   });
 });
 
@@ -152,6 +158,21 @@ describe("signed objects (safety / analyze)", () => {
     expect(analyzeRequestSchema.safeParse({ item: signed, geo: signed, area: signed, safety: signed, force: true }).success).toBe(true);
     expect(analyzeRequestSchema.safeParse({ item: null, geo: null, area: null, safety: null }).success).toBe(false);
     expect(analyzeRequestSchema.safeParse({ item: signed }).success).toBe(false);
+  });
+
+  it("accept the timestamp of the result a forced run replaces, as a short string only", () => {
+    const signed = { sig: "s" };
+    const stamp = "2026-12-15T18:00:00.000Z";
+    const analyze = { item: signed, geo: null, area: null, safety: null, force: true };
+    expect(analyzeRequestSchema.safeParse({ ...analyze, replaces: stamp }).data?.replaces).toBe(stamp);
+    expect(analyzeRequestSchema.safeParse(analyze).data?.replaces).toBeUndefined();
+    expect(analyzeRequestSchema.safeParse({ ...analyze, replaces: "x".repeat(41) }).success).toBe(false);
+    expect(analyzeRequestSchema.safeParse({ ...analyze, replaces: 1_700_000_000 }).success).toBe(false);
+    expect(analyzeRequestSchema.safeParse({ ...analyze, replaces: null }).success).toBe(false);
+
+    expect(safetyRequestSchema.safeParse({ area: signed, refresh: true, replaces: stamp }).data?.replaces).toBe(stamp);
+    expect(safetyRequestSchema.safeParse({ area: signed, replaces: "x".repeat(41) }).success).toBe(false);
+    expect(safetyRequestSchema.safeParse({ area: signed, replaces: 5 }).success).toBe(false);
   });
 });
 

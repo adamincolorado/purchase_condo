@@ -201,16 +201,12 @@ describe("sampleAnalysis: rules", () => {
     expect(sampleAnalysis(input({ daysOnMarket: 3, priceReduction: null }), 24, NOW).result.deal.negotiation).toMatch(/fresh/);
   });
 
-  // sample.ts: NEGATIVE_WORDS contains "dated", which is a substring of the positive word "updated", so any
-  // listing that says "updated" is also reported as having "dated finishes or work needed".
-  it.fails("does not read the word 'updated' as 'dated'", () => {
+  it("does not read the word 'updated' as 'dated'", () => {
     const { result } = sampleAnalysis(input({ description: "Updated kitchen and bath, recently renovated." }), 24, NOW);
     expect(result.weaknesses.unit.join(" ")).not.toMatch(/dated finishes/);
   });
 
-  // sample.ts: the only branch for scores below 60 says "near the US average", which is wrong for a score such as 20
-  // (reported crime several times the national rate).
-  it.fails("does not describe a very low safety score as near the US average", () => {
+  it("does not describe a very low safety score as near the US average", () => {
     const subject = input({}, { safety: strip(makeAssessment({ score: 20 })) });
     expect(sampleAnalysis(subject, 24, NOW).result.weaknesses.location.join(" ")).not.toMatch(/near the US average/);
   });

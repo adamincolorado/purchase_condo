@@ -120,7 +120,13 @@ export interface AreasResult {
 }
 
 export interface AreasModule {
-  resolveAreas(points: AreaPoint[]): Promise<AreasResult>;
+  resolveAreas(
+    points: AreaPoint[],
+    options?: {
+      /** Epoch milliseconds after which unanswered lookups fall back to the postal city. */
+      deadlineAt?: number;
+    },
+  ): Promise<AreasResult>;
 }
 
 // ---------------------------------------------------------------------------
@@ -130,7 +136,14 @@ export interface AreasModule {
 export interface SafetyModule {
   assessArea(
     area: AreaRef,
-    options?: { refresh?: boolean },
+    options?: {
+      /** Research again instead of returning the stored assessment. */
+      refresh?: boolean;
+      /** With `refresh`: `assessedAt` of the assessment the caller has; a different stored one is returned as is. */
+      replaces?: string;
+      /** Epoch milliseconds by which the caller needs an answer (its own time limit). */
+      deadlineAt?: number;
+    },
   ): Promise<{ assessment: Unsigned<SafetyAssessment>; cached: boolean }>;
 }
 
@@ -147,5 +160,11 @@ export interface AnalysisInput {
 }
 
 export interface AnalysisModule {
-  analyzeProperty(input: AnalysisInput): Promise<PropertyAnalysis>;
+  analyzeProperty(
+    input: AnalysisInput,
+    options?: {
+      /** Epoch milliseconds by which the caller needs an answer (its own time limit). */
+      deadlineAt?: number;
+    },
+  ): Promise<PropertyAnalysis>;
 }
