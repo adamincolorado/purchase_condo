@@ -10,6 +10,11 @@
  *
  * The score itself is computed in `score.ts`, not by the model.
  *
+ * The first call is the expensive one. Its findings can be handed to the
+ * caller for safekeeping (`saveMemo`) and handed back on a later attempt
+ * (`savedMemo`), so trouble in the second call never means paying for the
+ * research again.
+ *
  * Fair-housing note: the prompts restrict the model to reported crime. Nothing
  * about who lives in an area may be used or mentioned.
  *
@@ -29,8 +34,10 @@ import {
   emptyUsage,
   estimateCostUsd,
   finalText,
+  isPassingTrouble,
   type MessageRunner,
   messageText,
+  RequestRejectedError,
   runWithFallbacks,
   toApiError,
   type UsageTotals,
@@ -39,6 +46,7 @@ import { ApiError } from "../api/server";
 import { type Effort, getConfig } from "../config";
 import type { Unsigned } from "../modules";
 import type { AreaRef, SafetyAssessment, SafetySource } from "../types";
+import { sleep } from "../util/async";
 import { capConfidenceForPopulation, computeSafetyScore, looksLikeWrongUnit, reconcileRate } from "./score";
 
 export const SAFETY_PROMPT_VERSION = "safety-v1";
@@ -55,6 +63,10 @@ const EXTRACTION_RESERVE_MS = 45_000;
 const RESEARCH_MAX_TOKENS = 20_000;
 /** The API pauses long server-tool turns; each resume continues the same turn. */
 const MAX_RESUMES = 3;
+/** Extra attempts at a request that follows paid work, when the provider has passing trouble. */
+const PATIENT_RETRIES = 2;
+/** The extraction call is not started with less time than this. */
+const MIN_EXTRACTION_MS = 15_000;
 const MAX_SOURCES = 6;
 /** Sources offered to the extraction step for picking; search hits beyond this are noise. */
 const MAX_LISTED_SOURCES = 20;
@@ -322,6 +334,40 @@ export function buildAssessment(
 // The two calls
 // ---------------------------------------------------------------------------
 
+/** What the research call found, before it is turned into a scored record. */
+export interface ResearchMemo {
+  areaKey: string;
+  promptVersion: string;
+  memo: string;
+  /** Pages the research used, best first. */
+  sources: SafetySource[];
+  /** True when the links were read out of the memo text instead of coming back from the web tools. */
+  sourcesUnverified: boolean;
+  /** The model that did the research. */
+  model: string;
+  usage: UsageTotals;
+  researchedAt: string;
+}
+
+/** A memo read back from storage: for this area, from this version of the prompts, and complete. */
+export function isResearchMemo(value: unknown, area: AreaRef): value is ResearchMemo {
+  if (!isRecord(value)) return false;
+  const { usage, sources } = value;
+  return (
+    value.areaKey === area.key &&
+    value.promptVersion === SAFETY_PROMPT_VERSION &&
+    typeof value.memo === "string" &&
+    value.memo.trim().length > 0 &&
+    Array.isArray(sources) &&
+    sources.every((source) => isRecord(source) && isHttpUrl(source.url) && typeof source.title === "string") &&
+    typeof value.sourcesUnverified === "boolean" &&
+    typeof value.model === "string" &&
+    typeof value.researchedAt === "string" &&
+    isRecord(usage) &&
+    [usage.inputTokens, usage.outputTokens, usage.webSearches].every((n) => typeof n === "number" && Number.isFinite(n))
+  );
+}
+
 export interface ResearchDeps {
   run?: MessageRunner;
   now?: () => Date;
@@ -329,6 +375,15 @@ export interface ResearchDeps {
   effort?: Effort;
   /** Epoch milliseconds by which the research must have finished (the request's own time limit). */
   deadlineAt?: number;
+  /** Findings an earlier attempt saved: the research call is skipped and only the extraction runs. */
+  savedMemo?: ResearchMemo | null;
+  /**
+   * Called with the findings as soon as the research call has produced them.
+   * Resolve true when they are stored where a later attempt will find them.
+   */
+  saveMemo?: (memo: ResearchMemo) => Promise<boolean>;
+  /** Replaces the waits between retries in tests. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 interface MemoResult {
@@ -338,6 +393,46 @@ interface MemoResult {
   model: string;
 }
 
+/**
+ * A failure after part of the research was already paid for, when a retry
+ * would have to pay for it again. It is reported as an AI failure, never as
+ * passing trouble, so that nothing repeats the research on its own.
+ */
+function afterPaidWork(error: unknown, what: string): ApiError {
+  const mapped = toApiError(error, what);
+  const repeatable =
+    mapped.code === "rate_limited" || mapped.code === "upstream_error" || mapped instanceof RequestRejectedError;
+  if (!repeatable) return mapped;
+  return new ApiError(
+    "ai_error",
+    `${mapped.message} The research was already under way and had been charged, so it was not repeated automatically.`,
+  );
+}
+
+/**
+ * Send a request that follows paid work. Passing trouble at the provider is
+ * waited out while there is time, because giving up would throw that work away.
+ */
+async function runPatiently(
+  run: MessageRunner,
+  body: BetaStreamParams,
+  timeLeftMs: () => number,
+  minMs: number,
+  pause: (ms: number) => Promise<void>,
+): Promise<BetaMessage> {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await runWithFallbacks(run, body, { timeoutMs: Math.max(minMs, timeLeftMs()) });
+    } catch (error) {
+      if (!isPassingTrouble(error) || retry >= PATIENT_RETRIES) throw error;
+      const hinted = toApiError(error, "").retryAfterSeconds;
+      const waitMs = Math.min(20_000, hinted ? hinted * 1000 : 4_000 * (retry + 1));
+      if (timeLeftMs() - waitMs < minMs) throw error;
+      await pause(waitMs);
+    }
+  }
+}
+
 async function writeMemo(
   area: AreaRef,
   run: MessageRunner,
@@ -345,7 +440,9 @@ async function writeMemo(
   effort: Effort,
   today: string,
   deadline: number,
+  pause: (ms: number) => Promise<void>,
 ): Promise<MemoResult> {
+  const what = `research crime statistics for ${area.name}`;
   const question: BetaMessageParam = {
     role: "user",
     content: `${describeJurisdiction(area)}\nToday's date: ${today}`,
@@ -359,10 +456,10 @@ async function writeMemo(
    * turn has to name that sandbox, or it starts over in an empty one.
    */
   let containerId: string | null = null;
+  const timeLeftMs = () => deadline - EXTRACTION_RESERVE_MS - Date.now();
 
   for (let attempt = 0; attempt <= MAX_RESUMES; attempt++) {
-    const timeoutMs = deadline - EXTRACTION_RESERVE_MS - Date.now();
-    if (timeoutMs < 10_000) {
+    if (timeLeftMs() < 10_000) {
       // `ai_error`, not a retryable code: searches and tokens were already paid for.
       throw new ApiError("ai_error", `Researching ${area.name} did not finish within the time limit.`);
     }
@@ -380,10 +477,25 @@ async function writeMemo(
         turn.length > 0 ? [question, { role: "assistant", content: turn as BetaMessageContentParam }] : [question],
       ...(containerId ? { container: containerId } : {}),
     };
-    const response = await runWithFallbacks(run, body, { timeoutMs });
+    let response: BetaMessage;
+    if (responses.length === 0) {
+      // Nothing has been charged yet: a failure goes back as it is, and the caller may simply try again.
+      try {
+        response = await runWithFallbacks(run, body, { timeoutMs: timeLeftMs() });
+      } catch (error) {
+        throw toApiError(error, what);
+      }
+    } else {
+      // The first part of the turn is paid for; do not give it up over a hiccup.
+      try {
+        response = await runPatiently(run, body, timeLeftMs, 10_000, pause);
+      } catch (error) {
+        throw afterPaidWork(error, what);
+      }
+    }
     responses.push(response);
     usage = addUsage(usage, response);
-    assertCompleted(response, `research crime statistics for ${area.name}`);
+    assertCompleted(response, what);
     turn.push(...response.content);
     containerId = response.container?.id ?? containerId;
     if (response.stop_reason !== "pause_turn") {
@@ -416,55 +528,85 @@ export async function researchAreaSafety(area: AreaRef, deps: ResearchDeps = {})
   const model = deps.model ?? config.safetyModel;
   const effort = deps.effort ?? config.safetyEffort;
   const now = deps.now ? deps.now() : new Date();
+  const pause = deps.sleep ?? sleep;
   const deadline = Math.min(Date.now() + TOTAL_BUDGET_MS, deps.deadlineAt ?? Number.POSITIVE_INFINITY);
   const what = `research crime statistics for ${area.name}`;
 
   try {
-    const memo = await writeMemo(area, run, model, effort, now.toISOString().slice(0, 10), deadline);
-    if (!memo.memo) {
-      throw new ApiError("ai_error", `The AI model returned no findings for ${area.name}. Try again.`);
+    let findings: ResearchMemo;
+    /** True when the findings are stored: a failure from here on costs a retry only the cheap extraction. */
+    let keptForRetry: boolean;
+    if (deps.savedMemo) {
+      findings = deps.savedMemo;
+      keptForRetry = true;
+    } else {
+      const memo = await writeMemo(area, run, model, effort, now.toISOString().slice(0, 10), deadline, pause);
+      if (!memo.memo) {
+        throw new ApiError("ai_error", `The AI model returned no findings for ${area.name}. Try again.`);
+      }
+      const retrieved = collectSources(memo.messages);
+      const sourcesUnverified = retrieved.length === 0;
+      findings = {
+        areaKey: area.key,
+        promptVersion: SAFETY_PROMPT_VERSION,
+        memo: memo.memo,
+        sources: sourcesUnverified ? urlsInText(memo.memo).slice(0, MAX_LISTED_SOURCES) : retrieved,
+        sourcesUnverified,
+        model: memo.model,
+        usage: memo.usage,
+        researchedAt: now.toISOString(),
+      };
+      keptForRetry = deps.saveMemo ? await deps.saveMemo(findings).catch(() => false) : false;
     }
-    const retrieved = collectSources(memo.messages);
-    const sourcesUnverified = retrieved.length === 0;
-    const sources = sourcesUnverified ? urlsInText(memo.memo) : retrieved;
+
+    const { sources } = findings;
     const sourceList =
       sources.length > 0
         ? sources.map((source, i) => `${i + 1}. ${source.title} - ${source.url}`).join("\n")
         : "(no sources recorded)";
 
-    const extractionMessage = await runWithFallbacks(
-      run,
-      {
-        model,
-        max_tokens: 4_000,
-        output_config: {
-          effort: "low",
-          format: { type: "json_schema", schema: betaZodOutputFormat(extractionSchema).schema },
-        },
-        system: EXTRACTION_SYSTEM,
-        messages: [
-          {
-            role: "user",
-            content: `${describeJurisdiction(area)}\n\n<memo>\n${memo.memo}\n</memo>\n\n<sources>\n${sourceList}\n</sources>`,
+    let extractionMessage: BetaMessage;
+    let extraction: SafetyExtraction;
+    try {
+      extractionMessage = await runPatiently(
+        run,
+        {
+          model,
+          max_tokens: 4_000,
+          output_config: {
+            effort: "low",
+            format: { type: "json_schema", schema: betaZodOutputFormat(extractionSchema).schema },
           },
-        ],
-      },
-      { timeoutMs: Math.max(15_000, deadline - Date.now()) },
-    );
-    assertCompleted(extractionMessage, what);
-    const extraction = parseExtraction(extractionMessage);
+          system: EXTRACTION_SYSTEM,
+          messages: [
+            {
+              role: "user",
+              content: `${describeJurisdiction(area)}\n\n<memo>\n${findings.memo}\n</memo>\n\n<sources>\n${sourceList}\n</sources>`,
+            },
+          ],
+        },
+        () => deadline - Date.now(),
+        MIN_EXTRACTION_MS,
+        pause,
+      );
+      assertCompleted(extractionMessage, what);
+      extraction = parseExtraction(extractionMessage);
+    } catch (error) {
+      // With the findings stored, trying again is cheap. Without, it would mean paying for the research again.
+      throw keptForRetry ? toApiError(error, what) : afterPaidWork(error, what);
+    }
 
-    const usage = addUsage(memo.usage, extractionMessage);
-    const cost = estimateCostUsd(memo.model, usage);
+    const usage = addUsage(deps.savedMemo ? emptyUsage() : findings.usage, extractionMessage);
+    const cost = estimateCostUsd(findings.model, usage);
     console.info(
-      `[safety] ${area.key}: ${usage.webSearches} searches, ${usage.inputTokens} in / ${usage.outputTokens} out tokens` +
+      `[safety] ${area.key}${deps.savedMemo ? " (saved research reused)" : ""}: ${usage.webSearches} searches, ${usage.inputTokens} in / ${usage.outputTokens} out tokens` +
         (cost === null ? "" : `, about $${cost.toFixed(2)}`),
     );
 
     return buildAssessment(area, extraction, sources, {
-      model: memo.model,
+      model: findings.model,
       assessedAt: now.toISOString(),
-      sourcesUnverified,
+      sourcesUnverified: findings.sourcesUnverified,
     });
   } catch (error) {
     throw toApiError(error, what);

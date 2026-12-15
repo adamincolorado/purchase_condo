@@ -155,6 +155,34 @@ test("an unscored area can be researched again on a real source, naming the resu
   expect(api.safetyCalls.filter((c) => c.key !== unscored.areaKey && c.refresh)).toHaveLength(0);
 });
 
+test("a failed research again keeps the earlier score, and Retry researches again", async ({ page }: { page: Page }) => {
+  const unscored = Object.values(FIXTURE_SAFETY).find((a) => a.score === null) as SafetyAssessment;
+  const scored: SafetyAssessment = { ...unscored, score: 71, grade: "B", method: "ai_web_research", assessedAt: "2026-12-15T16:30:00.000Z" };
+  const api = await run(page, {
+    status: LIVE_STATUS,
+    refreshedSafety: { [unscored.areaKey]: scored },
+    refreshError: { status: 502, code: "ai_error", message: "The research failed." },
+  });
+  await settle(page);
+
+  const row = page.getByTestId("area-row").filter({ hasText: "Millbrook" });
+  await expect(row).toContainText("Not researched");
+  await row.getByRole("button", { name: "Research again" }).click();
+
+  // The assessment from before stays, next to the failure and its Retry button.
+  await expect(row).toContainText("The research failed.");
+  await expect(row).toContainText("Not researched");
+  await row.getByRole("button", { name: "Retry" }).click();
+
+  await expect(row.getByTitle("Grade B")).toBeVisible();
+  const calls = api.safetyCalls.filter((c) => c.key === unscored.areaKey);
+  expect(calls).toEqual([
+    { key: unscored.areaKey, refresh: false, replaces: null },
+    { key: unscored.areaKey, refresh: true, replaces: unscored.assessedAt },
+    { key: unscored.areaKey, refresh: true, replaces: unscored.assessedAt },
+  ]);
+});
+
 test("analyze error shows a retry that works; transient errors retry once automatically", async ({ page }: { page: Page }) => {
   const api = await run(page, {
     analyzeErrors: { "sample:fx-1": [{ status: 502, code: "upstream_error" }, { status: 502, code: "upstream_error" }] },

@@ -92,6 +92,23 @@ describe.each(backends)("Store over %s", (_name, make) => {
     expect(await store.acquire("lock:y", 60)).toBe(true);
   });
 
+  it("acquire stores the holder's name, readable with get while the lock is held", async () => {
+    const store = new Store(make());
+    expect(await store.acquire("lock:named", 60, "request-1")).toBe(true);
+    expect(await store.get<string>("lock:named")).toBe("request-1");
+    // A second caller does not replace the holder.
+    expect(await store.acquire("lock:named", 60, "request-2")).toBe(false);
+    expect(await store.get<string>("lock:named")).toBe("request-1");
+    await store.delete("lock:named");
+    expect(await store.get("lock:named")).toBeNull();
+  });
+
+  it("acquire stores a string even when no holder is given", async () => {
+    const store = new Store(make());
+    expect(await store.acquire("lock:anon", 60)).toBe(true);
+    expect(typeof (await store.get<string>("lock:anon"))).toBe("string");
+  });
+
   it("a lock can be taken again after release or expiry", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-03-10T00:00:00Z"));
@@ -320,6 +337,13 @@ describe("keys", () => {
     expect(keys.safety("oh|lake|x")).toBe("safety:v1:oh|lake|x");
     expect(keys.search("realtor", "abc")).toBe("search:v1:realtor:abc");
     expect(keys.listingDetails("realtor:9")).toBe("details:v1:realtor:9");
+  });
+
+  it("builds the lock outcome and safety memo keys, apart from the keys they relate to", () => {
+    expect(keys.lockOutcome("analysis:realtor:9")).toBe("lock-outcome:v1:analysis:realtor:9");
+    expect(keys.lockOutcome("analysis:realtor:9")).not.toBe(keys.lock("analysis:realtor:9"));
+    expect(keys.safetyMemo("oh|lake|x")).toBe("safety-memo:v1:oh|lake|x");
+    expect(keys.safetyMemo("oh|lake|x")).not.toBe(keys.safety("oh|lake|x"));
   });
 
   it("defines TTLs in seconds", () => {

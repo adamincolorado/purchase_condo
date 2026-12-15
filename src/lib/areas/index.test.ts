@@ -235,6 +235,79 @@ describe("resolveAreas: the caller's deadline", () => {
     expect(warnings[0]).toMatch(/1 listing /);
   });
 
+  describe("an answer that arrives after the deadline", () => {
+    /** A geocoder that answers only once the test lets it, with whatever `reply` builds. */
+    function slowGeocoder(reply: () => Response) {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      fetchMock.mockImplementation(async () => {
+        await gate;
+        return reply();
+      });
+      return release;
+    }
+    const censusReply = () =>
+      new Response(JSON.stringify(censusBody({ places: [PAINESVILLE_CITY] })), { status: 200, headers: { "Content-Type": "application/json" } });
+
+    it("is kept for next time: the first call falls back, the second is served from the store", async () => {
+      const release = slowGeocoder(censusReply);
+      const first = await resolveAreas([point("a")], { deadlineAt: Date.now() + 40 });
+      expect(first.results.a.area).toMatchObject({ kind: "postal_city" });
+      expect(first.warnings[0]).toMatch(/did not answer in time/);
+      expect(await store.get(keys.area(41.7245, -81.2457))).toBeNull();
+
+      release();
+      await vi.waitFor(async () =>
+        expect(await store.get(keys.area(41.7245, -81.2457))).toMatchObject({
+          v: 1,
+          area: { key: "oh|lake|painesville-city", kind: "city" },
+          tractGeoid: "39085204700",
+        }),
+      );
+
+      fetchMock.mockClear();
+      const second = await resolveAreas([point("again")]);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(second.results.again.area.key).toBe("oh|lake|painesville-city");
+      expect(second.results.again.tractGeoid).toBe("39085204700");
+      expect(second.warnings).toEqual([]);
+    });
+
+    it("is kept for every listing at the same spot", async () => {
+      const release = slowGeocoder(censusReply);
+      const first = await resolveAreas([point("a"), point("b")], { deadlineAt: Date.now() + 40 });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(first.results.b.area.kind).toBe("postal_city");
+      release();
+      await vi.waitFor(async () => expect(await store.get(keys.area(41.7245, -81.2457))).not.toBeNull());
+    });
+
+    it("stores nothing when the late lookup failed", async () => {
+      const release = slowGeocoder(() => new Response("server error", { status: 500 }));
+      const first = await resolveAreas([point("a")], { deadlineAt: Date.now() + 40 });
+      expect(first.results.a.area.kind).toBe("postal_city");
+      release();
+      // The failed lookup retries; wait until it has given up.
+      await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await store.get(keys.area(41.7245, -81.2457))).toBeNull();
+    });
+
+    it("stores nothing when the late lookup threw", async () => {
+      let fail!: () => void;
+      const gate = new Promise<void>((resolve) => (fail = resolve));
+      fetchMock.mockImplementation(async () => {
+        await gate;
+        throw new TypeError("fetch failed");
+      });
+      await resolveAreas([point("a")], { deadlineAt: Date.now() + 40 });
+      fail();
+      await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await store.get(keys.area(41.7245, -81.2457))).toBeNull();
+    });
+  });
+
   it("still serves cached municipalities after the deadline", async () => {
     respondWith(censusBody({ places: [PAINESVILLE_CITY] }));
     await resolveAreas([point("a")]);

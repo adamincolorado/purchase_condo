@@ -97,6 +97,12 @@ export interface Listing {
   photoCount: number;
   /** False when a provider detail call can still add description / photos / HOA. */
   detailsComplete: boolean;
+  /**
+   * Set when the search response carried a cut-down copy of the listing to
+   * stay under the response size limit (see listings/fit.ts). Such a listing
+   * is only analyzed once its full details have been loaded again.
+   */
+  trimmed?: boolean;
   brokerage: string | null;
   /** ISO timestamp of when this snapshot was fetched from the source. */
   fetchedAt: string;

@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test --trace off"
+    "test:e2e": "playwright test --trace off",
+    "test:live": "vitest run --config vitest.live.config.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",

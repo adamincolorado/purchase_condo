@@ -91,7 +91,7 @@ Set these in Vercel, or in `.env.local` for local use. `.env.example` lists them
 | `STORE_DIR` | No | `.data/cache` | Local cache folder when no Redis is configured. Ignored on Vercel. |
 | `STORE` | No | unset | Set to `memory` to disable the local file cache. |
 
-The daily ceilings are a backstop for a stuck browser or an unprotected deployment. When one is reached the page says so; it resets at midnight UTC. If the store that counts them cannot be reached, paid calls pause instead of running uncounted.
+The daily ceilings are a backstop for a stuck browser or an unprotected deployment. When one is reached the page says so; it resets at midnight UTC. If the store that counts them cannot be reached, paid calls pause instead of running uncounted. A second safeguard needs no setting: three AI failures in a row pause that kind of call for 10 minutes (see "The AI analysis and what it costs").
 
 ## How the filters decide
 
@@ -107,6 +107,8 @@ The score is a screening aid computed from public crime figures, never from who 
 - A score needs a violent crime rate; a property crime rate alone is not enough. Figures that look like the wrong unit (for example a rate per 1,000 residents) are not used unless the offense count and population are there to check them.
 - If an area cannot be scored (no key, no figures found, or figures that look wrong), the listing is kept and flagged, not removed.
 - Research that failed (the model ran out of time, or declined) is not repeated on every search: the area shows as "Not researched" for 6 hours. Open the area's row and press "Research again" to run it sooner; that button is also there for any researched area whose figures you doubt. Each run counts toward the daily limit.
+- If "Research again" fails on an area that already has a score, the earlier assessment stays in place (an area rated unsafe stays blocked) and the failure is shown next to it with a Retry button.
+- The web research is the expensive step, so its findings are saved as soon as they exist. If the short step that turns them into a record then fails (for example the AI provider is briefly overloaded), the next attempt picks the findings up for up to 6 hours instead of paying for the research again.
 - Small towns can swing on a handful of incidents, and figures may belong to a neighboring or same-named place. Each area lists its sources. Check them before ruling a place out.
 
 ### Highways and major roads
@@ -145,6 +147,8 @@ Any listing can be analyzed on request, including one a filter removed; the mode
 
 If the model declines a request, the API may answer with a fallback model (the app turns this on). The model that actually answered is recorded with each analysis.
 
+Failures are not paid for over and over. An analysis that fails is shown as failed and is not retried on its own, and after three AI failures in a row the app pauses that kind of call (property analysis, or area research) for 10 minutes and says why in a banner. A success in between resets the count.
+
 ### Cost (estimates, not measurements)
 
 | Item | Estimate |
@@ -169,17 +173,34 @@ The build environment could not reach the live services, so these have not been 
 
 The code is defensive and unit-tested against fixtures, and demo mode runs the whole pipeline end to end in a browser. Even so, the first real run may need small fixes.
 
+To check the live services yourself in one step, from your own machine with the keys in `.env.local`:
+
+```bash
+npm run test:live
+```
+
+It always checks the Census geocoder and Overpass (free). With `RAPIDAPI_KEY` set it also runs the default search and loads one listing's details (a few requests of your plan's quota). The Claude checks cost money, so they only run when you name them: `LIVE_AI=extract` (one short call, about a cent), `LIVE_AI=research` (the web research for one town, roughly $0.30 to $0.80) or `LIVE_AI=analysis` (one property with photos, roughly $0.25 to $0.50; needs both keys). For example:
+
+```bash
+LIVE_AI=extract npm run test:live
+```
+
+Each check prints what the service returned, so a failure shows whether the service was unreachable or answered in a shape the app does not expect.
+
 When something does not work:
 
 1. Read the warnings and error messages in the page. They say which stage failed and usually what to do.
 2. Check the function logs on Vercel (Project > Logs). Log lines are prefixed by the part that wrote them: `[listings:realtor]` (listings API, including a note when a response has an unexpected shape), `[safety]`, `[photos]`, `[ai]`, `[geo]`, `[store]`, and `[api:<route>]` (for example `[api:analyze]`).
 3. Common causes:
    - No listings in a real search: the RapidAPI plan is not subscribed or out of requests, or the response format differs from what the parser expects (look for `[listings:realtor]` lines).
-   - Areas fall back to the postal city name: the Census lookup failed, so the area may be wider than the real municipality.
+   - Areas fall back to the postal city name: the Census lookup failed or was too slow, so the area may be wider than the real municipality. Safety research then runs for the postal city, and again for the real municipality once a later search resolves it, so a Census outage can cost a few extra research runs. If you see this warning and want to avoid that, press Stop and search again in a few minutes.
    - Highway or rail checks stay pending outside the bundled map area: the Overpass servers did not answer. Try again in a few minutes.
    - "Not configured" or key errors: `ANTHROPIC_API_KEY` is missing or may not use the configured model.
    - The AI status in the header reads "Switched off": the deployment has no Redis store. Hover over it, or read the banner, for the reason.
-   - "The AI provider rejected the request": the account is out of credit, or a model or effort setting is not accepted. The message quotes the provider's reason. The queue stops rather than failing every property in turn; nothing was charged for the rejected request.
+   - "The AI provider's account cannot pay for requests": the account is out of credit. The queue stops; nothing was charged for the rejected request. Add credit, then press "Check again".
+   - "The AI provider rejected the request": the provider turned one request down before running it, and that request was not charged. The message quotes the provider's reason. It can be one listing's problem (a photo it cannot read) or a model or effort setting it does not accept; in the second case every request fails and the pause below kicks in.
+   - "...is paused for about N more minutes because 3 attempts in a row failed": the safeguard against paying for the same failure repeatedly. The message quotes the last failure. Fix the cause if there is one (model settings, `ANALYSIS_EFFORT`, `MAX_PHOTOS_PER_LISTING`); the pause ends by itself, and "Check again" in the banner asks the server whether it has.
+   - "The full description and photos of this listing could not be loaded": a very large search returned shortened listings, and the listing source did not answer when the full one was requested for the analysis. Nothing was charged. Try again, or narrow the search.
    - Analysis time-outs: the model call was too slow for the 300-second limit. Nothing is saved for a timed-out analysis, and it is not retried automatically because the tokens may already have been billed. Press Retry, or lower `ANALYSIS_EFFORT` to `medium`.
    - "These search results are out of date. Search again.": the listings the browser holds were issued more than 48 hours ago, or the server's keys changed. Run the search again; stored analyses and safety research are reused.
    - "...is already being analyzed (or researched) by another request": a second tab or device is working on the same property or area. The page waits and picks up the shared result instead of paying twice.
@@ -194,6 +215,7 @@ npm run lint
 npm run typecheck
 npm test            # unit tests (Vitest), no network needed
 npm run test:e2e    # browser tests (Playwright)
+npm run test:live   # opt-in checks against the real services (see above)
 ```
 
 The browser tests start their own development server on port 3100 in demo mode (whatever `.env.local` holds, they use no keys and make no paid calls), or use the server named in `E2E_BASE_URL` if you set it. Most of them mock every `/api` call from fixtures; `real-backend.spec.ts` drives the real routes in demo mode and skips itself on a server that is not in demo mode. Set `E2E_SHOTS_DIR` to a folder to also write review screenshots.

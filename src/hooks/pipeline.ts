@@ -75,7 +75,7 @@ async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal, codes: re
     return await fn();
   } catch (error) {
     if (error instanceof ApiClientError && codes.includes(error.code) && !signal.aborted) {
-      await sleep(1200);
+      await sleep(1200, signal);
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
       return fn();
     }
@@ -87,10 +87,16 @@ export function createPipeline(): Pipeline {
   const store = createStore<PipelineState>(initialState());
   let controller = new AbortController();
   let statusController: AbortController | null = null;
-  const inflight = new Set<string>();
+  /** Analyses in flight, each with the signal of the run that started it. */
+  const inflight = new Map<string, AbortSignal>();
   const safetyQueue: string[] = [];
   const safetySource = new Map<string, ListingArea>();
-  /** Areas whose next safety run should research anew ("Research again"). */
+  /**
+   * Areas whose next safety run should research anew ("Research again"). The
+   * wish stands until a run completes: a run that is stopped or fails leaves
+   * it in place, so Resume or Retry does what was asked instead of handing
+   * back the stored result.
+   */
   const safetyRefresh = new Set<string>();
   let safetyActive = 0;
   let scheduling = false;
@@ -99,13 +105,13 @@ export function createPipeline(): Pipeline {
   const get = store.get;
   const set = store.set;
 
+  /** Cancel everything in flight. Results on screen, and what the user asked to redo, are kept. */
   function abortAll(): void {
     controller.abort();
     controller = new AbortController();
     inflight.clear();
     safetyQueue.length = 0;
     safetySource.clear();
-    safetyRefresh.clear();
   }
 
   /** Handles errors common to every call; returns true when it consumed the error. */
@@ -210,7 +216,7 @@ export function createPipeline(): Pipeline {
   }
 
   async function runSafety(key: string, la: ListingArea, signal: AbortSignal): Promise<void> {
-    const refresh = safetyRefresh.delete(key);
+    const refresh = safetyRefresh.has(key);
     // A fresh look replaces the assessment on screen; if someone else has already replaced it, theirs is returned.
     const replaces = refresh ? get().safety[key]?.assessedAt : undefined;
     set((s) => ({ safetyRuns: { ...s.safetyRuns, [key]: { state: "running", startedAt: Date.now() } } }));
@@ -219,6 +225,7 @@ export function createPipeline(): Pipeline {
       try {
         const res = await withRetry(() => api.safety(la, { refresh: refresh || undefined, replaces, signal }), signal, RETRY_PAID_CALL);
         if (signal.aborted) return;
+        if (refresh) safetyRefresh.delete(key);
         set((s) => ({
           safety: { ...s.safety, [key]: res.assessment },
           safetyRuns: { ...s.safetyRuns, [key]: { state: "done" } },
@@ -230,7 +237,8 @@ export function createPipeline(): Pipeline {
         // Another request is researching this area, or the AI provider asked for a pause.
         if (d.code === "rate_limited" && waits < MAX_RATE_LIMIT_RETRIES) {
           waits++;
-          await sleep((d.retryAfterSeconds ?? DEFAULT_RETRY_SECONDS) * 1000);
+          // Ends at once when the run is stopped, so a stopped run does not hold its slot.
+          await sleep((d.retryAfterSeconds ?? DEFAULT_RETRY_SECONDS) * 1000, signal);
           if (signal.aborted) return;
           continue;
         }
@@ -309,6 +317,7 @@ export function createPipeline(): Pipeline {
 
   async function search(): Promise<void> {
     abortAll();
+    safetyRefresh.clear();
     const signal = controller.signal;
     const params = get().params;
     saveParams(params);
@@ -364,6 +373,7 @@ export function createPipeline(): Pipeline {
       // Navigating to the login page is right either way.
     }
     abortAll();
+    safetyRefresh.clear();
     set({ loginRedirect: "/login" });
   }
 
@@ -446,7 +456,7 @@ export function createPipeline(): Pipeline {
   }
 
   async function runAnalysis(id: string, force: boolean, signal: AbortSignal): Promise<void> {
-    inflight.add(id);
+    inflight.set(id, signal);
     let rateRetries = 0;
     let transientRetried = false;
     setJob(id, { state: "running", force });
@@ -497,14 +507,14 @@ export function createPipeline(): Pipeline {
               retryAt: Date.now() + seconds * 1000,
               message: `Rate limited; retrying in ${seconds}s (attempt ${rateRetries} of ${MAX_RATE_LIMIT_RETRIES}).`,
             });
-            await sleep(seconds * 1000);
+            await sleep(seconds * 1000, signal);
             if (signal.aborted) return;
             setJob(id, { state: "running", force });
             continue;
           }
           if (RETRY_PAID_CALL.includes(d.code) && !transientRetried) {
             transientRetried = true;
-            await sleep(1500);
+            await sleep(1500, signal);
             if (signal.aborted) return;
             continue;
           }
@@ -532,7 +542,8 @@ export function createPipeline(): Pipeline {
         }
       }
     } finally {
-      inflight.delete(id);
+      // Only this run's own entry: after Stop or a new search, a newer run may hold the same listing.
+      if (inflight.get(id) === signal) inflight.delete(id);
       queueMicrotask(schedule);
     }
   }
@@ -648,6 +659,7 @@ export function createPipeline(): Pipeline {
       unsubscribe = null;
       statusController?.abort();
       abortAll();
+      safetyRefresh.clear();
     };
   }
 

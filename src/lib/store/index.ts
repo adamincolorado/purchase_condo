@@ -140,9 +140,12 @@ export class Store {
    * Take a lock that expires on its own after `ttlSeconds`. False means
    * another request holds it. Rejects when the backend fails, for the same
    * reason as `increment`. Release with `delete`.
+   *
+   * `holder` names the request taking the lock; while it is held, `get` on
+   * the same key returns that name.
    */
-  async acquire(key: string, ttlSeconds: number): Promise<boolean> {
-    return this.backend.setIfAbsent(key, String(Date.now()), ttlSeconds);
+  async acquire(key: string, ttlSeconds: number, holder: string = String(Date.now())): Promise<boolean> {
+    return this.backend.setIfAbsent(key, JSON.stringify(holder), ttlSeconds);
   }
 }
 
@@ -190,6 +193,10 @@ export const keys = {
   listingDetails: (listingId: string) => `details:v1:${listingId}`,
   /** Held while one request does paid work for `what` (e.g. "analysis:<listing id>"). */
   lock: (what: string) => `lock:v1:${what}`,
+  /** How the last holder of that lock failed, for the requests that were waiting on it. */
+  lockOutcome: (what: string) => `lock-outcome:v1:${what}`,
+  /** Paid research findings, kept until they have been turned into a stored assessment. */
+  safetyMemo: (areaKey: string) => `safety-memo:v1:${areaKey}`,
 };
 
 export const TTL = {

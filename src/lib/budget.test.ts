@@ -1,6 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api/server";
-import { dailyBudgetUsed, paidCallsBlockedReason, reserveDailyBudget } from "./budget";
+import { RequestRejectedError } from "./ai/client";
+import {
+  assertBudgetLeft,
+  assertPaidCallsAllowed,
+  dailyBudgetUsed,
+  FAILURES_BEFORE_PAUSE,
+  noteAiFailure,
+  noteAiSuccess,
+  paidCallRefusalReason,
+  paidCallsBlockedReason,
+  reserveDailyBudget,
+  type BudgetKind,
+} from "./budget";
 import { MemoryBackend } from "./store/memory";
 import { setStoreForTests, Store, type StoreBackend } from "./store";
 import { clearAppEnv } from "./testing/factories";
@@ -138,5 +150,171 @@ describe("failing closed", () => {
     expect(paidCallsBlockedReason(config(true), { persistent: true })).toBeNull();
     expect(paidCallsBlockedReason(config(true, true), { persistent: false })).toBeNull();
     expect(paidCallsBlockedReason(config(false), { persistent: false })).toBeNull();
+  });
+});
+
+describe("the pause after repeated failures", () => {
+  const MINUTE = 60_000;
+
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function fail(kind: BudgetKind, times: number, message = "answer was cut off", now: Date = DAY) {
+    for (let i = 0; i < times; i++) await noteAiFailure(kind, new ApiError("ai_error", message), now);
+  }
+
+  it("waits for three failures in a row", async () => {
+    expect(FAILURES_BEFORE_PAUSE).toBe(3);
+    await fail("analysis", 2);
+    await expect(reserveDailyBudget("analysis", DAY)).resolves.toBeUndefined();
+    await expect(assertPaidCallsAllowed("analysis", DAY)).resolves.toBeUndefined();
+    expect(await paidCallRefusalReason("analysis", DAY)).toBeNull();
+  });
+
+  it("pauses on the third failure and says so, with the number of attempts and the last failure", async () => {
+    await fail("analysis", 2);
+    await noteAiFailure("analysis", new ApiError("ai_error", "the model ran out of room"), DAY);
+
+    const reserved = await reserveDailyBudget("analysis", DAY).catch((e) => e);
+    expect(reserved).toBeInstanceOf(ApiError);
+    expect(reserved.code).toBe("not_configured");
+    expect(reserved.message).toMatch(/paused/);
+    expect(reserved.message).toContain("3 attempts in a row");
+    expect(reserved.message).toContain("the model ran out of room");
+
+    const asserted = await assertPaidCallsAllowed("analysis", DAY).catch((e) => e);
+    expect(asserted).toBeInstanceOf(ApiError);
+    expect(asserted.code).toBe("not_configured");
+    expect(asserted.message).toBe(reserved.message);
+
+    expect(await paidCallRefusalReason("analysis", DAY)).toBe(reserved.message);
+  });
+
+  it("counts ai_error and ai_refused failures", async () => {
+    await noteAiFailure("analysis", new ApiError("ai_error", "a"), DAY);
+    await noteAiFailure("analysis", new ApiError("ai_refused", "b"), DAY);
+    await noteAiFailure("analysis", new ApiError("ai_error", "c"), DAY);
+    expect(await paidCallRefusalReason("analysis", DAY)).toMatch(/paused/);
+  });
+
+  it("counts a request the provider rejected", async () => {
+    for (let i = 0; i < 3; i++) await noteAiFailure("analysis", new RequestRejectedError("rejected"), DAY);
+    expect(await paidCallRefusalReason("analysis", DAY)).toMatch(/paused/);
+  });
+
+  it("does not count passing trouble, configuration problems or errors that are not ApiErrors", async () => {
+    for (let i = 0; i < 2; i++) {
+      await noteAiFailure("analysis", new ApiError("rate_limited", "slow down"), DAY);
+      await noteAiFailure("analysis", new ApiError("upstream_error", "provider down"), DAY);
+      await noteAiFailure("analysis", new ApiError("not_configured", "no key"), DAY);
+      await noteAiFailure("analysis", new Error("plain"), DAY);
+      await noteAiFailure("analysis", "a string", DAY);
+    }
+    expect(await paidCallRefusalReason("analysis", DAY)).toBeNull();
+    // They also did not start a count: two real failures are still below the threshold.
+    await fail("analysis", 2);
+    expect(await paidCallRefusalReason("analysis", DAY)).toBeNull();
+  });
+
+  it("starts the count again after a success", async () => {
+    await fail("analysis", 2);
+    await noteAiSuccess("analysis");
+    await fail("analysis", 2);
+    expect(await paidCallRefusalReason("analysis", DAY)).toBeNull();
+    await fail("analysis", 1);
+    expect(await paidCallRefusalReason("analysis", DAY)).toMatch(/paused/);
+  });
+
+  it("keeps the kinds separate", async () => {
+    await fail("analysis", 3);
+    expect(await paidCallRefusalReason("analysis", DAY)).toMatch(/paused/);
+    expect(await paidCallRefusalReason("safety", DAY)).toBeNull();
+    await expect(reserveDailyBudget("safety", DAY)).resolves.toBeUndefined();
+  });
+
+  it("names the paused activity", async () => {
+    await fail("safety", 3);
+    expect(await paidCallRefusalReason("safety", DAY)).toMatch(/^Area safety research is paused/);
+    await fail("analysis", 3);
+    expect(await paidCallRefusalReason("analysis", DAY)).toMatch(/^Property analysis is paused/);
+  });
+
+  it("lasts about ten minutes and counts the minutes down", async () => {
+    await fail("analysis", 3);
+    expect(await paidCallRefusalReason("analysis", DAY)).toContain("about 10 more minutes");
+    expect(await paidCallRefusalReason("analysis", new Date(DAY.getTime() + 5 * MINUTE))).toContain("about 5 more minutes");
+    const nearEnd = await paidCallRefusalReason("analysis", new Date(DAY.getTime() + 9.5 * MINUTE));
+    expect(nearEnd).toContain("about 1 more minute");
+    expect(nearEnd).not.toContain("minutes");
+  });
+
+  it("ends by itself, and the count starts from zero afterwards", async () => {
+    await fail("analysis", 3);
+    const after = new Date(DAY.getTime() + 10 * MINUTE + 1);
+    expect(await paidCallRefusalReason("analysis", after)).toBeNull();
+    await expect(assertPaidCallsAllowed("analysis", after)).resolves.toBeUndefined();
+    await expect(reserveDailyBudget("analysis", after)).resolves.toBeUndefined();
+    // Two more failures are not enough to pause again.
+    await fail("analysis", 2, "again", after);
+    expect(await paidCallRefusalReason("analysis", after)).toBeNull();
+    await fail("analysis", 1, "again", after);
+    expect(await paidCallRefusalReason("analysis", after)).toMatch(/paused/);
+  });
+
+  it("checks the pause before counting, so a refused reservation uses nothing", async () => {
+    vi.stubEnv("MAX_ANALYSES_PER_DAY", "5");
+    await reserveDailyBudget("analysis", DAY);
+    await fail("analysis", 3);
+    await expect(reserveDailyBudget("analysis", DAY)).rejects.toBeInstanceOf(ApiError);
+    expect(await dailyBudgetUsed("analysis", DAY)).toBe(1);
+  });
+
+  it("never throws, even when the counter cannot be updated", async () => {
+    class NoCounterBackend extends MemoryBackend implements StoreBackend {
+      override readonly kind = "memory" as const;
+      override async increment(): Promise<number> {
+        throw new Error("ECONNREFUSED");
+      }
+    }
+    setStoreForTests(new Store(new NoCounterBackend()));
+    await expect(noteAiFailure("analysis", new ApiError("ai_error", "x"), DAY)).resolves.toBeUndefined();
+    expect(console.warn).toHaveBeenCalled();
+  });
+});
+
+describe("assertBudgetLeft and paidCallRefusalReason", () => {
+  it("passes when there is room and counts nothing", async () => {
+    vi.stubEnv("MAX_ANALYSES_PER_DAY", "2");
+    await expect(assertBudgetLeft("analysis", DAY)).resolves.toBeUndefined();
+    await expect(assertBudgetLeft("analysis", DAY)).resolves.toBeUndefined();
+    expect(await dailyBudgetUsed("analysis", DAY)).toBe(0);
+    expect(await paidCallRefusalReason("analysis", DAY)).toBeNull();
+  });
+
+  it("refuses with the daily limit message once the ceiling is used up, without counting anything", async () => {
+    vi.stubEnv("MAX_ANALYSES_PER_DAY", "1");
+    await reserveDailyBudget("analysis", DAY);
+    const error = await assertBudgetLeft("analysis", DAY).catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.code).toBe("not_configured");
+    expect(error.message).toMatch(/Today's limit of 1 property analyses has been reached/);
+    expect(error.message).toContain("MAX_ANALYSES_PER_DAY");
+    expect(await dailyBudgetUsed("analysis", DAY)).toBe(1);
+    expect(await paidCallRefusalReason("analysis", DAY)).toBe(error.message);
+  });
+
+  it("assertPaidCallsAllowed ignores the day's ceiling", async () => {
+    vi.stubEnv("MAX_ANALYSES_PER_DAY", "1");
+    await reserveDailyBudget("analysis", DAY);
+    await expect(assertPaidCallsAllowed("analysis", DAY)).resolves.toBeUndefined();
+  });
+
+  it("is refused while paused even when there is room", async () => {
+    for (let i = 0; i < 3; i++) await noteAiFailure("safety", new ApiError("ai_error", "x"), DAY);
+    await expect(assertBudgetLeft("safety", DAY)).rejects.toMatchObject({ code: "not_configured", message: expect.stringMatching(/paused/) });
   });
 });

@@ -18,6 +18,19 @@ export type BetaMessageContentParam = Anthropic.Beta.Messages.BetaMessageContent
 /** Request body for a streamed message (the SDK's streaming helper adds `stream` itself). */
 export type BetaStreamParams = Anthropic.Beta.Messages.MessageCreateParamsNonStreaming;
 
+/**
+ * The provider turned a request down before running it (an option the model
+ * does not accept, an image it cannot read, a prompt that is too long). Nothing
+ * was generated and nothing was charged for that request. To the page it is an
+ * AI failure like any other: shown, and not repeated automatically.
+ */
+export class RequestRejectedError extends ApiError {
+  constructor(message: string) {
+    super("ai_error", message);
+    this.name = "RequestRejectedError";
+  }
+}
+
 export interface RunOptions {
   signal?: AbortSignal;
   /** Hard limit for the whole request, including the SDK's own retry. */
@@ -202,14 +215,24 @@ export function toApiError(error: unknown, what: string, timeoutHint = ""): ApiE
   }
   if (
     error instanceof Anthropic.APIError &&
-    (error.status === 400 || error.status === 402 || error.status === 422 || error.type === "billing_error")
+    (error.status === 402 || error.type === "billing_error" || /credit balance/i.test(error.apiMessage || error.message || ""))
   ) {
-    // Rejected before anything ran (an option the configured model does not
-    // accept, or no credit left): every further call would fail the same way,
-    // so this stops the queue instead of failing each property in turn.
+    // The account cannot pay: every further call would fail the same way, so
+    // this stops the queue instead of failing each property in turn.
     return new ApiError(
       "not_configured",
-      `The AI provider rejected the request to ${what} (HTTP ${error.status ?? "?"}): ${providerMessage(error)} Nothing was charged for it. Check the account's credit and the model settings (ANALYSIS_MODEL, SAFETY_MODEL, ANALYSIS_EFFORT).`,
+      `The AI provider's account cannot pay for requests (HTTP ${error.status ?? "?"}): ${providerMessage(error)} Nothing was charged for this one. Add credit in the provider's console, then try again.`,
+    );
+  }
+  if (
+    error instanceof Anthropic.APIError &&
+    (error.status === 400 || error.status === 413 || error.status === 422)
+  ) {
+    // Rejected before anything ran. The cause can be this one request (a photo
+    // the provider cannot read, too much text) or a setting every request
+    // shares; repeated failures pause the queue (see budget.ts).
+    return new RequestRejectedError(
+      `The AI provider rejected the request to ${what} (HTTP ${error.status}): ${providerMessage(error)} That request was not charged. If every request fails this way, check the model settings (ANALYSIS_MODEL, SAFETY_MODEL, ANALYSIS_EFFORT).`,
     );
   }
   if (error instanceof Anthropic.APIError) {
@@ -219,6 +242,35 @@ export function toApiError(error: unknown, what: string, timeoutHint = ""): ApiE
     return new ApiError("upstream_error", `Timed out trying to ${what}. Try again.`);
   }
   return new ApiError("ai_error", `Could not ${what}: ${error instanceof Error ? error.message : "unknown error"}`);
+}
+
+/**
+ * A connection that dropped while the answer was streaming. The SDK's stream
+ * helper reports it as a bare `AnthropicError` wrapping the network error.
+ */
+function isBrokenStream(error: unknown): boolean {
+  if (!(error instanceof Anthropic.AnthropicError)) return false;
+  const cause: unknown = (error as { cause?: unknown }).cause;
+  if (!(cause instanceof Error)) return false;
+  const code = (cause as NodeJS.ErrnoException).code ?? ((cause as { cause?: unknown }).cause as NodeJS.ErrnoException | undefined)?.code;
+  const networkCode = typeof code === "string" && /^(ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EAI_AGAIN|UND_ERR_)/.test(code);
+  // fetch reports a cut-off body as TypeError("terminated") and a failed request as TypeError("fetch failed").
+  return networkCode || (cause.name === "TypeError" && /terminated|fetch failed|network/i.test(cause.message));
+}
+
+/**
+ * Trouble at the provider that usually passes within seconds (rate limiting,
+ * overload, a server error, a dropped connection), as opposed to a failure
+ * that would repeat. Worth waiting out when paid work would otherwise be lost.
+ */
+export function isPassingTrouble(error: unknown): boolean {
+  // Out of time, or cancelled: waiting longer is not an option.
+  if (error instanceof Anthropic.APIConnectionTimeoutError || error instanceof Anthropic.APIUserAbortError) return false;
+  if (error instanceof Anthropic.APIConnectionError) return true;
+  if (!(error instanceof Anthropic.APIError)) return isBrokenStream(error);
+  if (typeof error.status === "number") return error.status === 408 || error.status === 409 || error.status === 429 || error.status >= 500;
+  // An error event inside a response that had already started streaming.
+  return error.type === "overloaded_error" || error.type === "api_error" || error.type === "rate_limit_error";
 }
 
 // ---------------------------------------------------------------------------

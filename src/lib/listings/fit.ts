@@ -19,7 +19,11 @@ function bytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value), "utf8");
 }
 
-/** The listing with a short description and a few photos, marked so the full details are loaded before an analysis. */
+/**
+ * The listing with a short description and a few photos, marked so that the
+ * full details are loaded before an analysis (and the analysis refused when
+ * they cannot be: a cut-down listing must not be judged as if it were whole).
+ */
 function slim(item: UnsignedSearchListing): UnsignedSearchListing {
   const { listing } = item;
   const description = listing.description;
@@ -34,6 +38,7 @@ function slim(item: UnsignedSearchListing): UnsignedSearchListing {
       photos: fewer ? listing.photos.slice(0, FEW_PHOTOS) : listing.photos,
       photoCount: Math.max(listing.photoCount, listing.photos.length),
       detailsComplete: false,
+      trimmed: true,
     },
   };
 }

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StatusResponse } from "@/lib/api/contracts";
+import { ApiError } from "@/lib/api/server";
+import { noteAiFailure, reserveDailyBudget } from "@/lib/budget";
 import { DEFAULT_FILTERS, DEFAULT_SEARCH } from "@/lib/defaults";
 import { setStoreForTests, Store, type StoreBackend } from "@/lib/store";
 import { MemoryBackend } from "@/lib/store/memory";
@@ -165,6 +167,79 @@ describe("GET /api/status: warnings", () => {
     expect(body.warnings.length).toBeGreaterThanOrEqual(3);
     expect(new Set(body.warnings).size).toBe(body.warnings.length);
     for (const warning of body.warnings) expect(warning.trim()).not.toBe("");
+  });
+});
+
+describe("GET /api/status: a pause or a used-up allowance for analyses", () => {
+  const realKeys = () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "dummy-anthropic");
+    vi.stubEnv("RAPIDAPI_KEY", "dummy-rapid");
+    vi.stubEnv("APP_PASSWORD", "dummy-password");
+  };
+  const failThreeTimes = async (kind: "analysis" | "safety" = "analysis") => {
+    for (let i = 0; i < 3; i++) await noteAiFailure(kind, new ApiError("ai_error", "The model ran out of room."));
+  };
+
+  it("is null when nothing blocks analyses", async () => {
+    realKeys();
+    expect((await status()).body.ai.blockedReason).toBeNull();
+  });
+
+  it("reports the pause after three failed analyses in a row", async () => {
+    realKeys();
+    await failThreeTimes();
+    const { body } = await status();
+    expect(body.ai.configured).toBe(true);
+    expect(body.ai.blockedReason).toMatch(/Property analysis is paused/);
+    expect(body.ai.blockedReason).toContain("3 attempts in a row");
+    expect(body.ai.blockedReason).toContain("The model ran out of room.");
+  });
+
+  it("does not report a pause that is below the threshold", async () => {
+    realKeys();
+    for (let i = 0; i < 2; i++) await noteAiFailure("analysis", new ApiError("ai_error", "x"));
+    expect((await status()).body.ai.blockedReason).toBeNull();
+  });
+
+  it("does not report a pause of area safety research, which does not stop analyses", async () => {
+    realKeys();
+    await failThreeTimes("safety");
+    expect((await status()).body.ai.blockedReason).toBeNull();
+  });
+
+  it("reports a used-up daily allowance of analyses", async () => {
+    realKeys();
+    vi.stubEnv("MAX_ANALYSES_PER_DAY", "1");
+    expect((await status()).body.ai.blockedReason).toBeNull();
+    await reserveDailyBudget("analysis");
+    const { body } = await status();
+    expect(body.ai.blockedReason).toMatch(/Today's limit of 1 property analyses has been reached/);
+    expect(body.ai.blockedReason).toContain("MAX_ANALYSES_PER_DAY");
+  });
+
+  it("puts a missing store ahead of a pause", async () => {
+    vi.stubEnv("VERCEL", "1");
+    realKeys();
+    await failThreeTimes();
+    expect((await status()).body.ai.blockedReason).toMatch(/switched off/);
+  });
+
+  it("stays null in demo mode (no RAPIDAPI_KEY), even when paused or used up", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "dummy-anthropic");
+    vi.stubEnv("APP_PASSWORD", "dummy-password");
+    vi.stubEnv("MAX_ANALYSES_PER_DAY", "1");
+    await reserveDailyBudget("analysis");
+    await failThreeTimes();
+    const { body } = await status();
+    expect(body.provider.isDemo).toBe(true);
+    expect(body.ai.blockedReason).toBeNull();
+  });
+
+  it("stays null without an AI key", async () => {
+    vi.stubEnv("RAPIDAPI_KEY", "dummy-rapid");
+    vi.stubEnv("APP_PASSWORD", "dummy-password");
+    await failThreeTimes();
+    expect((await status()).body.ai.blockedReason).toBeNull();
   });
 });
 

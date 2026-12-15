@@ -106,11 +106,23 @@ export async function resolveAreas(points: AreaPoint[], options: { deadlineAt?: 
   if (misses.length > 0) {
     const census: CensusFetchOptions = { userAgent: getConfig().userAgent, ...censusTiming };
     const deadlineAt = options.deadlineAt ?? Number.POSITIVE_INFINITY;
-    const lookup = (site: Site): Promise<CensusResolution> => {
+    const remember = (site: Site, found: Extract<CensusResolution, { ok: true }>): Promise<boolean> => {
+      const value: CachedArea = { v: 1, area: found.area, tractGeoid: found.tractGeoid };
+      return store.set(keys.area(site.lat, site.lng), value, CACHE_TTL_SECONDS);
+    };
+    const lookup = async (site: Site): Promise<CensusResolution> => {
       const remainingMs = deadlineAt - Date.now();
-      if (remainingMs <= 0) return Promise.resolve(TOO_SLOW);
+      if (remainingMs <= 0) return TOO_SLOW;
       const pending = lookupCensus(site.lat, site.lng, census);
-      return Number.isFinite(remainingMs) ? withTimeoutFallback(pending, remainingMs, TOO_SLOW) : pending;
+      if (!Number.isFinite(remainingMs)) return pending;
+      const resolution = await withTimeoutFallback(pending, remainingMs, TOO_SLOW);
+      if (resolution === TOO_SLOW) {
+        // Too late for this response, but an answer that still arrives saves the
+        // next search the lookup (and the listing a postal-city safety rating).
+        // Best effort: the platform may stop the function before it does.
+        void pending.then((late) => (late.ok ? remember(site, late) : false)).catch(() => false);
+      }
+      return resolution;
     };
     await mapLimit(misses, CONCURRENCY, async (site) => {
       const resolution = await lookup(site);
@@ -120,8 +132,7 @@ export async function resolveAreas(points: AreaPoint[], options: { deadlineAt?: 
         return;
       }
       for (const p of site.points) results[p.id] = { area: resolution.area, tractGeoid: resolution.tractGeoid };
-      const value: CachedArea = { v: 1, area: resolution.area, tractGeoid: resolution.tractGeoid };
-      await store.set(keys.area(site.lat, site.lng), value, CACHE_TTL_SECONDS);
+      await remember(site, resolution);
     });
   }
 

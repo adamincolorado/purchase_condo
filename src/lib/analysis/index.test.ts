@@ -72,29 +72,45 @@ describe("analyzeProperty: real listings", () => {
     expect(await dailyBudgetUsed("analysis")).toBe(0);
   });
 
-  it("reserves the daily budget before calling the model, then returns its analysis", async () => {
+  it("leaves reserving the daily budget to the last moment before the model request, then returns the analysis", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "test-dummy-key");
-    let usedAtCall = -1;
-    claude.mockImplementation(async () => {
-      usedAtCall = await dailyBudgetUsed("analysis");
+    let usedBeforeHook = -1;
+    let usedAfterHook = -1;
+    claude.mockImplementation(async (_input, deps) => {
+      // Photos are loaded here, before anything is counted.
+      usedBeforeHook = await dailyBudgetUsed("analysis");
+      await deps?.beforeModelCall?.();
+      usedAfterHook = await dailyBudgetUsed("analysis");
       return fakeResult;
     });
     const subject = input("realtor");
     expect(await analyzeProperty(subject)).toBe(fakeResult);
-    expect(usedAtCall).toBe(1);
-    expect(claude).toHaveBeenCalledWith(subject, { deadlineAt: undefined });
+    expect(usedBeforeHook).toBe(0);
+    expect(usedAfterHook).toBe(1);
+    expect(claude).toHaveBeenCalledWith(subject, { deadlineAt: undefined, beforeModelCall: expect.any(Function) });
+  });
+
+  it("does not count an analysis that fails before the model request (photos took too long)", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-dummy-key");
+    claude.mockRejectedValue(new ApiError("upstream_error", "Loading the listing and its photos took too long"));
+    await expect(analyzeProperty(input("realtor"))).rejects.toMatchObject({ code: "upstream_error" });
+    expect(await dailyBudgetUsed("analysis")).toBe(0);
   });
 
   it("passes the caller's deadline on to the model call", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "test-dummy-key");
     const subject = input("realtor");
     await analyzeProperty(subject, { deadlineAt: 1_900_000_000_000 });
-    expect(claude).toHaveBeenCalledWith(subject, { deadlineAt: 1_900_000_000_000 });
+    expect(claude).toHaveBeenCalledWith(subject, { deadlineAt: 1_900_000_000_000, beforeModelCall: expect.any(Function) });
   });
 
-  it("refuses without calling the model once the day's budget is spent", async () => {
+  it("refuses up front, before any photo is loaded, once the day's budget is spent", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "test-dummy-key");
     vi.stubEnv("MAX_ANALYSES_PER_DAY", "1");
+    claude.mockImplementation(async (_input, deps) => {
+      await deps?.beforeModelCall?.();
+      return fakeResult;
+    });
     await analyzeProperty(input("realtor"));
     const error = await analyzeProperty(input("realtor")).catch((e) => e);
     expect(error.code).toBe("not_configured");
@@ -102,9 +118,78 @@ describe("analyzeProperty: real listings", () => {
     expect(claude).toHaveBeenCalledTimes(1);
   });
 
+  it("still refuses at the model request when two analyses race for the last slot of the day", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-dummy-key");
+    vi.stubEnv("MAX_ANALYSES_PER_DAY", "1");
+    let release: () => void = () => {};
+    const bothStarted = new Promise<void>((resolve) => (release = resolve));
+    let started = 0;
+    claude.mockImplementation(async (_input, deps) => {
+      // Both pass the early check, then reach the model request together.
+      if (++started === 2) release();
+      await bothStarted;
+      await deps?.beforeModelCall?.();
+      return fakeResult;
+    });
+    const outcomes = await Promise.allSettled([analyzeProperty(input("realtor")), analyzeProperty(input("realtor"))]);
+    expect(outcomes.filter((o) => o.status === "fulfilled")).toHaveLength(1);
+    const refused = outcomes.find((o) => o.status === "rejected") as PromiseRejectedResult;
+    expect(refused.reason).toMatchObject({ code: "not_configured" });
+  });
+
   it("propagates a failure from the model", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "test-dummy-key");
     claude.mockRejectedValue(new ApiError("ai_refused", "declined"));
     await expect(analyzeProperty(input("realtor"))).rejects.toMatchObject({ code: "ai_refused" });
+  });
+});
+
+describe("analyzeProperty: the pause after repeated failures", () => {
+  beforeEach(() => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-dummy-key");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  async function failTimes(count: number, code: "ai_error" | "ai_refused" | "upstream_error" = "ai_error") {
+    for (let i = 0; i < count; i++) {
+      claude.mockRejectedValueOnce(new ApiError(code, "The model ran out of room."));
+      await expect(analyzeProperty(input("realtor"))).rejects.toMatchObject({ code });
+    }
+  }
+
+  it("pauses analyses after three AI failures in a row, refusing before the model code runs", async () => {
+    await failTimes(3);
+    expect(claude).toHaveBeenCalledTimes(3);
+    const error = await analyzeProperty(input("realtor")).catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.code).toBe("not_configured");
+    expect(error.message).toMatch(/paused/);
+    expect(error.message).toContain("The model ran out of room.");
+    expect(claude).toHaveBeenCalledTimes(3);
+  });
+
+  it("counts refusals as well", async () => {
+    await failTimes(3, "ai_refused");
+    await expect(analyzeProperty(input("realtor"))).rejects.toMatchObject({ code: "not_configured" });
+    expect(claude).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not count upstream_error failures", async () => {
+    await failTimes(5, "upstream_error");
+    expect(await analyzeProperty(input("realtor"))).toBe(fakeResult);
+    expect(claude).toHaveBeenCalledTimes(6);
+  });
+
+  it("starts the count again after a success", async () => {
+    await failTimes(2);
+    expect(await analyzeProperty(input("realtor"))).toBe(fakeResult);
+    await failTimes(2);
+    expect(await analyzeProperty(input("realtor"))).toBe(fakeResult);
+    expect(claude).toHaveBeenCalledTimes(6);
+  });
+
+  it("does not pause demo listings", async () => {
+    await failTimes(3);
+    expect((await analyzeProperty(input("sample"))).method).toBe("sample");
   });
 });

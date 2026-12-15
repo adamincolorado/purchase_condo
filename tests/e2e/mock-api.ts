@@ -37,6 +37,8 @@ export interface MockOptions {
   listings?: SearchListing[];
   /** What /api/safety returns for an area when it is asked to research it again, by area key. */
   refreshedSafety?: Record<string, SafetyAssessment>;
+  /** Error returned by the first /api/safety request that asks to research again; later ones succeed. */
+  refreshError?: MockError;
 }
 
 export interface MockApi {
@@ -67,6 +69,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     safetyCalls: [],
     total: () => Object.values(calls).reduce((a, b) => a + b, 0),
   };
+  let refreshError = options.refreshError;
   const errors = Object.fromEntries(Object.entries(options.analyzeErrors ?? {}).map(([k, v]) => [k, [...v]]));
   const listings = options.listings ?? FIXTURE_SEARCH.listings;
   const byId = new Map(listings.map((l) => [l.listing.id, l]));
@@ -114,6 +117,11 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         const refresh = body?.refresh === true;
         api.safetyRequests.push(key);
         api.safetyCalls.push({ key, refresh, replaces: typeof body?.replaces === "string" ? body.replaces : null });
+        if (refresh && refreshError) {
+          const e = refreshError;
+          refreshError = undefined;
+          return json(route, errorBody(e), e.status);
+        }
         const fresh = refresh ? options.refreshedSafety?.[key] : undefined;
         return json(route, { assessment: fresh ?? FIXTURE_SAFETY[key], cached: false });
       }

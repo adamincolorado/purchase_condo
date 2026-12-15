@@ -44,6 +44,8 @@ export interface AnalyzeDeps {
   effort?: Effort;
   /** Epoch milliseconds by which the whole analysis must be done (the request's own time limit). */
   deadlineAt?: number;
+  /** Runs right before the model request is sent; throwing here cancels the request (the spend guard). */
+  beforeModelCall?: () => Promise<void>;
 }
 
 /** The user turn: fact sheet, then each photo preceded by its number, then the ask. */
@@ -96,6 +98,7 @@ export async function analyzeWithClaude(input: AnalysisInput, deps: AnalyzeDeps 
       );
     }
 
+    await deps.beforeModelCall?.();
     const message = await runWithFallbacks(
       run,
       {

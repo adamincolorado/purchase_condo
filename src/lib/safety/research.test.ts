@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BetaMessage, BetaStreamParams } from "../ai/client";
+import { RequestRejectedError } from "../ai/client";
 import { ApiError } from "../api/server";
 import { clearAppEnv, makeAreaRef, makeMessage, scriptedRunner, textMessage } from "../testing/factories";
 import {
@@ -8,8 +9,11 @@ import {
   collectRankedSources,
   collectSources,
   describeJurisdiction,
+  isResearchMemo,
   researchAreaSafety,
+  SAFETY_PROMPT_VERSION,
   urlsInText,
+  type ResearchMemo,
   type SafetyExtraction,
 } from "./research";
 
@@ -658,6 +662,273 @@ describe("researchAreaSafety", () => {
     });
   });
 
+  describe("saving and reusing the findings", () => {
+    const memo = (overrides: Partial<ResearchMemo> = {}): ResearchMemo => ({
+      areaKey: area.key,
+      promptVersion: SAFETY_PROMPT_VERSION,
+      memo: "SAVED MEMO: violent 150 per 100k",
+      sources: [src(1), src(2)],
+      sourcesUnverified: false,
+      model: "claude-saved",
+      usage: { inputTokens: 900, outputTokens: 400, webSearches: 3 },
+      researchedAt: "2026-03-09T08:00:00.000Z",
+      ...overrides,
+    });
+
+    it("hands the findings to saveMemo once, after the research call and before the extraction call", async () => {
+      const research = makeMessage(
+        [fetchToolResult("https://fbi.example/cde", "FBI CDE"), citedText(memoText, "https://cited.example/c")],
+        { model: "claude-served", usage: { input_tokens: 1000, output_tokens: 300, server_tool_use: { web_search_requests: 2 } } },
+      );
+      const { run, calls } = scriptedRunner([research, extractionJson()]);
+      let callsWhenSaved = -1;
+      const saveMemo = vi.fn(async () => {
+        callsWhenSaved = calls.length;
+        return true;
+      });
+      await researchAreaSafety(area, { ...deps(run), saveMemo });
+
+      expect(saveMemo).toHaveBeenCalledTimes(1);
+      expect(callsWhenSaved).toBe(1);
+      expect(saveMemo).toHaveBeenCalledWith({
+        areaKey: area.key,
+        promptVersion: SAFETY_PROMPT_VERSION,
+        memo: memoText,
+        sources: [
+          { url: "https://cited.example/c", title: "Cited https://cited.example/c" },
+          { url: "https://fbi.example/cde", title: "FBI CDE" },
+        ],
+        sourcesUnverified: false,
+        model: "claude-served",
+        usage: { inputTokens: 1000, outputTokens: 300, webSearches: 2 },
+        researchedAt: NOW.toISOString(),
+      });
+    });
+
+    it("marks links read out of the memo text as unverified in the saved findings", async () => {
+      const { run } = scriptedRunner([textMessage(memoText), extractionJson()]);
+      const saveMemo = vi.fn(async () => true);
+      await researchAreaSafety(area, { ...deps(run), saveMemo });
+      expect(saveMemo.mock.calls[0]).toEqual([
+        expect.objectContaining({ sourcesUnverified: true, sources: [{ url: "https://typed.example/memo-only", title: "typed.example" }] }),
+      ]);
+    });
+
+    it("skips the research call when findings were saved, and builds the assessment from them", async () => {
+      const { run, calls } = scriptedRunner([extractionJson({ sourceNumbers: [2] })]);
+      const saveMemo = vi.fn(async () => true);
+      const result = await researchAreaSafety(area, { ...deps(run), savedMemo: memo(), saveMemo });
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0].tools).toBeUndefined();
+      expect(calls[0].output_config?.format).toMatchObject({ type: "json_schema" });
+      const prompt = userText(calls[0]);
+      expect(prompt).toContain("SAVED MEMO: violent 150 per 100k");
+      expect(prompt).toContain("1. Source 1 - https://example.com/1");
+      expect(prompt).toContain("2. Source 2 - https://example.com/2");
+      expect(saveMemo).not.toHaveBeenCalled();
+
+      expect(result.method).toBe("ai_web_research");
+      expect(result.model).toBe("claude-saved");
+      expect(result.sources.map((source) => source.url)).toEqual(["https://example.com/2", "https://example.com/1"]);
+    });
+
+    describe("trouble on the extraction call", () => {
+      const sleeps = () => {
+        const waits: number[] = [];
+        const sleep = vi.fn(async (ms: number) => {
+          waits.push(ms);
+        });
+        return { sleep, waits };
+      };
+      const troubles: [string, () => Error][] = [
+        ["rate limiting", () => new Anthropic.RateLimitError(429, {}, "slow down", new Headers())],
+        ["a dropped connection", () => new Anthropic.APIConnectionError({ message: "down" })],
+        ["a provider server error", () => new Anthropic.InternalServerError(503, {}, "x", new Headers())],
+        ["overload", () => new Anthropic.OverloadedError(529, {}, "busy", new Headers())],
+      ];
+
+      it.each(troubles)("is retried in the same request after %s, waiting between attempts", async (_name, make) => {
+        const { run, calls } = scriptedRunner([textMessage("memo"), make(), make(), extractionJson()]);
+        const { sleep, waits } = sleeps();
+        const result = await researchAreaSafety(area, { ...deps(run), sleep });
+        expect(calls).toHaveLength(4);
+        expect(sleep).toHaveBeenCalledTimes(2);
+        for (const wait of waits) {
+          expect(wait).toBeGreaterThan(0);
+          expect(wait).toBeLessThanOrEqual(20_000);
+        }
+        expect(result.method).toBe("ai_web_research");
+      });
+
+      it("waits as long as the provider asks, up to 20 seconds", async () => {
+        const slow = (seconds: string) => new Anthropic.RateLimitError(429, {}, "slow", new Headers({ "retry-after": seconds }));
+        const { run } = scriptedRunner([textMessage("memo"), slow("3"), slow("100"), extractionJson()]);
+        const { sleep, waits } = sleeps();
+        await researchAreaSafety(area, { ...deps(run), sleep });
+        expect(waits).toEqual([3_000, 20_000]);
+      });
+
+      it("keeps the passing code when the trouble persists and the findings were saved with saveMemo", async () => {
+        const cases: [() => Error, string][] = [
+          [() => new Anthropic.RateLimitError(429, {}, "slow", new Headers()), "rate_limited"],
+          [() => new Anthropic.OverloadedError(529, {}, "busy", new Headers()), "rate_limited"],
+          [() => new Anthropic.APIConnectionError({ message: "down" }), "upstream_error"],
+          [() => new Anthropic.InternalServerError(503, {}, "x", new Headers()), "upstream_error"],
+        ];
+        for (const [make, code] of cases) {
+          const { run, calls } = scriptedRunner([textMessage("memo"), make(), make(), make()]);
+          const { sleep } = sleeps();
+          const error = await researchAreaSafety(area, { ...deps(run), sleep, saveMemo: async () => true }).catch((e) => e);
+          expect(error).toBeInstanceOf(ApiError);
+          expect(error.code).toBe(code);
+          expect(calls).toHaveLength(4);
+          expect(sleep).toHaveBeenCalledTimes(2);
+        }
+      });
+
+      it("keeps the passing code when the findings were given as savedMemo", async () => {
+        const make = () => new Anthropic.InternalServerError(503, {}, "x", new Headers());
+        const { run, calls } = scriptedRunner([make(), make(), make()]);
+        const error = await researchAreaSafety(area, { ...deps(run), sleep: sleeps().sleep, savedMemo: memo() }).catch((e) => e);
+        expect(error.code).toBe("upstream_error");
+        expect(calls).toHaveLength(3);
+      });
+
+      it("becomes ai_error, saying the research was paid for and not repeated, when the findings were not saved", async () => {
+        const make = () => new Anthropic.RateLimitError(429, {}, "slow", new Headers());
+        const variants: [string, Partial<Parameters<typeof researchAreaSafety>[1]>][] = [
+          ["no saveMemo", {}],
+          ["saveMemo resolving false", { saveMemo: async () => false }],
+          ["saveMemo rejecting", { saveMemo: async () => Promise.reject(new Error("store down")) }],
+        ];
+        for (const [, extra] of variants) {
+          const { run } = scriptedRunner([textMessage("memo"), make(), make(), make()]);
+          const error = await researchAreaSafety(area, { ...deps(run), sleep: sleeps().sleep, ...extra }).catch((e) => e);
+          expect(error).toBeInstanceOf(ApiError);
+          expect(error.code).toBe("ai_error");
+          expect(error.message).toMatch(/already under way/);
+          expect(error.message).toMatch(/charged/);
+          expect(error.message).toMatch(/not repeated automatically/);
+        }
+      });
+
+      it("does not retry when waiting would leave too little time for another attempt", async () => {
+        const make = () => new Anthropic.RateLimitError(429, {}, "slow", new Headers({ "retry-after": "5" }));
+        const { run, calls } = scriptedRunner([make(), extractionJson()]);
+        const { sleep } = sleeps();
+        const error = await researchAreaSafety(area, {
+          ...deps(run),
+          sleep,
+          savedMemo: memo(),
+          deadlineAt: Date.now() + 12_000,
+        }).catch((e) => e);
+        expect(error.code).toBe("rate_limited");
+        expect(calls).toHaveLength(1);
+        expect(sleep).not.toHaveBeenCalled();
+      });
+
+      it("does not retry a timeout of the extraction call", async () => {
+        const { run, calls } = scriptedRunner([textMessage("memo"), new Anthropic.APIConnectionTimeoutError(), extractionJson()]);
+        const { sleep } = sleeps();
+        const error = await researchAreaSafety(area, { ...deps(run), sleep, saveMemo: async () => true }).catch((e) => e);
+        expect(error.code).toBe("ai_error");
+        expect(calls).toHaveLength(2);
+        expect(sleep).not.toHaveBeenCalled();
+      });
+
+      describe("a request the provider rejects", () => {
+        // runWithFallbacks sends a rejected request once more without the fallback option, so each failure takes two replies.
+        const rejected = () => [
+          new Anthropic.BadRequestError(400, {}, "image too large", new Headers()),
+          new Anthropic.BadRequestError(400, {}, "image too large", new Headers()),
+        ];
+
+        it("surfaces as RequestRejectedError when the findings are saved", async () => {
+          const { run, calls } = scriptedRunner([textMessage("memo"), ...rejected()]);
+          const { sleep } = sleeps();
+          const error = await researchAreaSafety(area, { ...deps(run), sleep, saveMemo: async () => true }).catch((e) => e);
+          expect(error).toBeInstanceOf(RequestRejectedError);
+          expect(error.code).toBe("ai_error");
+          expect(calls).toHaveLength(3);
+          expect(sleep).not.toHaveBeenCalled();
+        });
+
+        it("surfaces as RequestRejectedError when the findings were given as savedMemo", async () => {
+          const { run } = scriptedRunner(rejected());
+          const error = await researchAreaSafety(area, { ...deps(run), savedMemo: memo() }).catch((e) => e);
+          expect(error).toBeInstanceOf(RequestRejectedError);
+        });
+
+        it("is a plain ai_error, not a RequestRejectedError, when the findings were not saved", async () => {
+          const { run } = scriptedRunner([textMessage("memo"), ...rejected()]);
+          const error = await researchAreaSafety(area, deps(run)).catch((e) => e);
+          expect(error).toBeInstanceOf(ApiError);
+          expect(error).not.toBeInstanceOf(RequestRejectedError);
+          expect(error.code).toBe("ai_error");
+          expect(error.message).toMatch(/already under way/);
+        });
+      });
+    });
+
+    describe("trouble on the research call", () => {
+      const sleep = () => vi.fn(async () => {});
+
+      it("is not retried in the process when nothing has been paid for yet, and keeps its passing code", async () => {
+        const { run, calls } = scriptedRunner([new Anthropic.InternalServerError(503, {}, "x", new Headers()), extractionJson()]);
+        const wait = sleep();
+        const error = await researchAreaSafety(area, { ...deps(run), sleep: wait }).catch((e) => e);
+        expect(error.code).toBe("upstream_error");
+        expect(calls).toHaveLength(1);
+        expect(wait).not.toHaveBeenCalled();
+
+        const limited = scriptedRunner([new Anthropic.RateLimitError(429, {}, "slow", new Headers()), extractionJson()]);
+        const limitedError = await researchAreaSafety(area, { ...deps(limited.run), sleep: wait }).catch((e) => e);
+        expect(limitedError.code).toBe("rate_limited");
+        expect(limited.calls).toHaveLength(1);
+      });
+
+      describe("after a pause_turn response", () => {
+        const first = () =>
+          makeMessage([{ type: "text", text: "part one" }, toolUse("1"), searchToolResult(searchResult("https://p.example/1"))], {
+            stop_reason: "pause_turn",
+          });
+
+        it("retries passing trouble on the resumed request with the injected sleep", async () => {
+          const trouble = new Anthropic.InternalServerError(503, {}, "x", new Headers());
+          const { run, calls } = scriptedRunner([first(), trouble, textMessage("the closing memo"), extractionJson()]);
+          const wait = sleep();
+          const result = await researchAreaSafety(area, { ...deps(run), sleep: wait });
+          expect(calls).toHaveLength(4);
+          expect(calls[2].messages).toEqual(calls[1].messages);
+          expect(wait).toHaveBeenCalledTimes(1);
+          expect(result.method).toBe("ai_web_research");
+        });
+
+        it("becomes ai_error, never a passing code, when the trouble persists", async () => {
+          const make = () => new Anthropic.RateLimitError(429, {}, "slow", new Headers());
+          const { run, calls } = scriptedRunner([first(), make(), make(), make()]);
+          const wait = sleep();
+          const error = await researchAreaSafety(area, { ...deps(run), sleep: wait }).catch((e) => e);
+          expect(error).toBeInstanceOf(ApiError);
+          expect(error.code).toBe("ai_error");
+          expect(error.message).toMatch(/already under way/);
+          expect(calls).toHaveLength(4);
+          expect(wait).toHaveBeenCalledTimes(2);
+        });
+
+        it("keeps not_configured for a rejected API key", async () => {
+          const { run, calls } = scriptedRunner([first(), new Anthropic.AuthenticationError(401, {}, "bad", new Headers())]);
+          const wait = sleep();
+          const error = await researchAreaSafety(area, { ...deps(run), sleep: wait }).catch((e) => e);
+          expect(error.code).toBe("not_configured");
+          expect(calls).toHaveLength(2);
+          expect(wait).not.toHaveBeenCalled();
+        });
+      });
+    });
+  });
+
   describe("time limit", () => {
     it("gives the research call the time the caller's deadline leaves, keeping some back for the extraction call", async () => {
       const { run, options } = scriptedRunner([textMessage("memo"), extractionJson()]);
@@ -697,6 +968,74 @@ describe("researchAreaSafety", () => {
     const error = await researchAreaSafety(area).catch((e) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect(error.code).toBe("not_configured");
+  });
+});
+
+describe("isResearchMemo", () => {
+  const valid = (): ResearchMemo => ({
+    areaKey: area.key,
+    promptVersion: SAFETY_PROMPT_VERSION,
+    memo: "Figures for the city.",
+    sources: [src(1), { title: "Plain", url: "http://plain.example/p" }],
+    sourcesUnverified: false,
+    model: "claude-test",
+    usage: { inputTokens: 10, outputTokens: 5, webSearches: 1 },
+    researchedAt: "2026-03-09T08:00:00.000Z",
+  });
+
+  it("accepts a complete memo for the area", () => {
+    expect(isResearchMemo(valid(), area)).toBe(true);
+  });
+
+  it("accepts a memo with no sources", () => {
+    expect(isResearchMemo({ ...valid(), sources: [] }, area)).toBe(true);
+  });
+
+  it("rejects another area's memo", () => {
+    expect(isResearchMemo(valid(), makeAreaRef({ key: "oh|lake|mentor-city" }))).toBe(false);
+  });
+
+  it("rejects a memo written with another version of the prompts", () => {
+    expect(isResearchMemo({ ...valid(), promptVersion: "safety-v0" }, area)).toBe(false);
+  });
+
+  it("rejects an empty or blank memo", () => {
+    expect(isResearchMemo({ ...valid(), memo: "" }, area)).toBe(false);
+    expect(isResearchMemo({ ...valid(), memo: "   \n" }, area)).toBe(false);
+  });
+
+  it("rejects a source without an http(s) url", () => {
+    expect(isResearchMemo({ ...valid(), sources: [{ title: "x", url: "javascript:alert(1)" }] }, area)).toBe(false);
+    expect(isResearchMemo({ ...valid(), sources: [{ title: "x", url: "ftp://example.com/x" }] }, area)).toBe(false);
+    expect(isResearchMemo({ ...valid(), sources: [{ title: "x", url: "not a url" }] }, area)).toBe(false);
+    expect(isResearchMemo({ ...valid(), sources: [{ title: "x" }] }, area)).toBe(false);
+    expect(isResearchMemo({ ...valid(), sources: "none" }, area)).toBe(false);
+  });
+
+  it("rejects missing or non-numeric usage numbers", () => {
+    for (const field of ["inputTokens", "outputTokens", "webSearches"] as const) {
+      const memo = valid();
+      const usage: Record<string, unknown> = { ...memo.usage };
+      delete usage[field];
+      expect(isResearchMemo({ ...memo, usage }, area)).toBe(false);
+      expect(isResearchMemo({ ...memo, usage: { ...memo.usage, [field]: "5" } }, area)).toBe(false);
+      expect(isResearchMemo({ ...memo, usage: { ...memo.usage, [field]: Number.NaN } }, area)).toBe(false);
+    }
+    const { usage: _omit, ...withoutUsage } = valid();
+    void _omit;
+    expect(isResearchMemo(withoutUsage, area)).toBe(false);
+  });
+
+  it("rejects a memo missing its other fields", () => {
+    for (const field of ["sourcesUnverified", "model", "researchedAt"] as const) {
+      const memo: Record<string, unknown> = { ...valid() };
+      delete memo[field];
+      expect(isResearchMemo(memo, area)).toBe(false);
+    }
+  });
+
+  it("rejects null and values that are not objects", () => {
+    for (const value of [null, undefined, "memo", 42, true]) expect(isResearchMemo(value, area)).toBe(false);
   });
 });
 

@@ -9,7 +9,9 @@ import {
   estimateCostUsd,
   finalText,
   messageText,
+  isPassingTrouble,
   REFUSAL_FALLBACK,
+  RequestRejectedError,
   runWithFallbacks,
   toAnalysisUsage,
   toApiError,
@@ -248,17 +250,33 @@ describe("toApiError", () => {
     }
   });
 
-  it("maps a request the provider rejects outright (400, 402, 422) to not_configured, so the queue stops instead of failing every property", () => {
-    const rejected = toApiError(badRequest("Your credit balance is too low to access the API"), "analyze it");
-    expect(rejected.code).toBe("not_configured");
-    expect(rejected.message).toContain("400");
+  it("maps an account that cannot pay (no credit left, 402) to not_configured, so the queue stops instead of failing every property", () => {
+    const noCredit = toApiError(badRequest("Your credit balance is too low to access the API"), "analyze it");
+    expect(noCredit).not.toBeInstanceOf(RequestRejectedError);
+    expect(noCredit.code).toBe("not_configured");
+    expect(noCredit.message).toContain("400");
+    // The provider's reason is shown, ending in a full stop, followed by what to do.
+    expect(noCredit.message).toContain("Your credit balance is too low to access the API.");
+    expect(noCredit.message).toMatch(/Nothing was charged/);
+    expect(noCredit.message).toMatch(/Add credit/);
+    expect(toApiError(new Anthropic.APIError(402, {}, "payment required", headers()), "w").code).toBe("not_configured");
+  });
+
+  it("maps any other request the provider turns down (400, 413, 422) to a per-request AI failure that says nothing was charged", () => {
+    const rejected = toApiError(badRequest("Could not process image"), "analyze it");
+    // One listing's bad photo must not stop the whole queue.
+    expect(rejected).toBeInstanceOf(RequestRejectedError);
+    expect(rejected).toBeInstanceOf(ApiError);
+    expect(rejected.code).toBe("ai_error");
+    expect(rejected.message).toContain("(HTTP 400): Could not process image.");
     expect(rejected.message).toContain("analyze it");
-    // The provider's reason is shown, ending in a full stop, followed by what to check.
-    expect(rejected.message).toContain("Your credit balance is too low to access the API.");
-    expect(rejected.message).toMatch(/Nothing was charged/);
+    expect(rejected.message).toMatch(/not charged/);
     expect(rejected.message).toMatch(/ANALYSIS_MODEL/);
-    for (const status of [402, 422]) {
-      expect(toApiError(new Anthropic.APIError(status, {}, "no", headers()), "w").code).toBe("not_configured");
+    for (const status of [413, 422]) {
+      const mapped = toApiError(new Anthropic.APIError(status, {}, "no", headers()), "w");
+      expect(mapped).toBeInstanceOf(RequestRejectedError);
+      expect(mapped.code).toBe("ai_error");
+      expect(mapped.message).toContain(String(status));
     }
   });
 
@@ -288,10 +306,18 @@ describe("toApiError", () => {
   });
 
   it("maps other API errors to ai_error with the status", () => {
-    const tooLarge = toApiError(new Anthropic.APIError(413, {}, "request too large", headers()), "w");
-    expect(tooLarge.code).toBe("ai_error");
-    expect(tooLarge.message).toContain("413");
+    const conflict = toApiError(new Anthropic.APIError(409, {}, "conflict", headers()), "w");
+    expect(conflict).not.toBeInstanceOf(RequestRejectedError);
+    expect(conflict.code).toBe("ai_error");
+    expect(conflict.message).toContain("409");
     expect(toApiError(new Anthropic.APIError(undefined, undefined, "odd", undefined), "w").message).toContain("HTTP ?");
+  });
+
+  it("treats an error event inside a stream that had started as an AI failure, never as something to repeat automatically", () => {
+    // The SDK reports these without a status; part of the answer may already have been billed.
+    const body = { type: "error", error: { type: "overloaded_error", message: "Overloaded" } };
+    const mapped = toApiError(new Anthropic.APIError(undefined, body, undefined, headers(), "overloaded_error"), "w");
+    expect(mapped.code).toBe("ai_error");
   });
 
   it("maps TimeoutError and AbortError by name to upstream_error", () => {
@@ -309,6 +335,48 @@ describe("toApiError", () => {
     const unknown = toApiError("a string", "do it");
     expect(unknown.code).toBe("ai_error");
     expect(unknown.message).not.toMatch(/undefined/);
+  });
+});
+
+describe("isPassingTrouble", () => {
+  const streamError = (type: "overloaded_error" | "api_error" | "rate_limit_error" | "invalid_request_error") =>
+    new Anthropic.APIError(undefined, { type: "error", error: { type, message: "x" } }, undefined, new Headers(), type);
+
+  it("is true for a dropped connection, rate limiting, overload and server errors", () => {
+    expect(isPassingTrouble(new Anthropic.APIConnectionError({ message: "down" }))).toBe(true);
+    expect(isPassingTrouble(new Anthropic.RateLimitError(429, {}, "slow down", new Headers()))).toBe(true);
+    expect(isPassingTrouble(new Anthropic.APIError(529, {}, "overloaded", new Headers()))).toBe(true);
+    expect(isPassingTrouble(new Anthropic.InternalServerError(500, {}, "x", new Headers()))).toBe(true);
+    expect(isPassingTrouble(new Anthropic.InternalServerError(503, {}, "x", new Headers()))).toBe(true);
+  });
+
+  it("is true for a request timeout (408) and a conflict (409) reported by the provider", () => {
+    expect(isPassingTrouble(new Anthropic.APIError(408, {}, "timeout", new Headers()))).toBe(true);
+    expect(isPassingTrouble(new Anthropic.APIError(409, {}, "conflict", new Headers()))).toBe(true);
+  });
+
+  it("is true for an error event inside a stream that had started, when its type is a passing one", () => {
+    expect(isPassingTrouble(streamError("overloaded_error"))).toBe(true);
+    expect(isPassingTrouble(streamError("api_error"))).toBe(true);
+    expect(isPassingTrouble(streamError("rate_limit_error"))).toBe(true);
+  });
+
+  it("is false when we ran out of time or the caller cancelled", () => {
+    expect(isPassingTrouble(new Anthropic.APIConnectionTimeoutError())).toBe(false);
+    expect(isPassingTrouble(new Anthropic.APIUserAbortError())).toBe(false);
+  });
+
+  it("is false for failures that would repeat", () => {
+    expect(isPassingTrouble(badRequest())).toBe(false);
+    expect(isPassingTrouble(new Anthropic.AuthenticationError(401, {}, "bad key", new Headers()))).toBe(false);
+    expect(isPassingTrouble(streamError("invalid_request_error"))).toBe(false);
+  });
+
+  it("is false for anything that is not a provider error", () => {
+    expect(isPassingTrouble(new Error("weird"))).toBe(false);
+    expect(isPassingTrouble(new ApiError("upstream_error", "x"))).toBe(false);
+    expect(isPassingTrouble("a string")).toBe(false);
+    expect(isPassingTrouble(null)).toBe(false);
   });
 });
 

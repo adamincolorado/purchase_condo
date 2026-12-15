@@ -9,7 +9,7 @@
  *
  * Server-only.
  */
-import { reserveDailyBudget } from "../budget";
+import { assertBudgetLeft, noteAiFailure, noteAiSuccess, reserveDailyBudget } from "../budget";
 import { ApiError } from "../api/server";
 import { getConfig, hasAi } from "../config";
 import type { AnalysisModule } from "../modules";
@@ -27,6 +27,18 @@ export const analyzeProperty: AnalysisModule["analyzeProperty"] = async (input, 
       "AI analysis is not configured. Add an ANTHROPIC_API_KEY environment variable and redeploy.",
     );
   }
-  await reserveDailyBudget("analysis");
-  return analyzeWithClaude(input, { deadlineAt: options.deadlineAt });
+  // Refuse up front when calls are switched off, paused or used up, before any photo is downloaded.
+  await assertBudgetLeft("analysis");
+  try {
+    const analysis = await analyzeWithClaude(input, {
+      deadlineAt: options.deadlineAt,
+      // Counted at the last moment: a listing whose photos took too long does not use up the day's allowance.
+      beforeModelCall: () => reserveDailyBudget("analysis"),
+    });
+    await noteAiSuccess("analysis");
+    return analysis;
+  } catch (error) {
+    await noteAiFailure("analysis", error);
+    throw error;
+  }
 };

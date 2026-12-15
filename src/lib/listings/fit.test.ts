@@ -76,6 +76,22 @@ describe("fitSearchResult", () => {
       expect(fitted.listings[0].listing.detailsComplete).toBe(false);
     });
 
+    it("flags trimmed listings with trimmed: true and leaves the flag off listings it did not change", () => {
+      const { result, fitted } = trimmed();
+      expect(fitted.listings[0].listing.trimmed).toBe(true);
+      expect(fitted.listings[1].listing.trimmed).toBeUndefined();
+      expect(fitted.listings[2].listing.trimmed).toBeUndefined();
+      expect("trimmed" in fitted.listings[1].listing).toBe(false);
+      // The input is not flagged.
+      expect(result.listings[0].listing.trimmed).toBeUndefined();
+    });
+
+    it("flags a listing that only lost photos", () => {
+      const result = resultOf([item(1, { description: "Short.", photos: photos(9), photoCount: 9 })]);
+      const fitted = fitSearchResult(result, size(result) - 100);
+      expect(fitted.listings[0].listing).toMatchObject({ trimmed: true, detailsComplete: false });
+    });
+
     it("keeps untouched listings as the same objects", () => {
       const { result, fitted } = trimmed();
       expect(fitted.listings[1]).toBe(result.listings[1]);
@@ -148,6 +164,8 @@ describe("fitSearchResult", () => {
     it("returns the survivors in their trimmed form", () => {
       const { fitted } = cut();
       for (const { listing } of fitted.listings) {
+        expect(listing.trimmed).toBe(true);
+        expect(listing.detailsComplete).toBe(false);
         expect(listing.photos.length).toBeLessThanOrEqual(4);
         expect((listing.description as string).length).toBeLessThanOrEqual(501);
       }

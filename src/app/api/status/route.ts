@@ -1,7 +1,7 @@
 import { connection } from "next/server";
 import type { StatusResponse } from "@/lib/api/contracts";
 import { ok, route } from "@/lib/api/server";
-import { paidCallsBlockedReason } from "@/lib/budget";
+import { paidCallRefusalReason, paidCallsBlockedReason } from "@/lib/budget";
 import { getConfig, hasAi } from "@/lib/config";
 import { DEFAULT_FILTERS, DEFAULT_SEARCH } from "@/lib/defaults";
 import { getGeoCoverage } from "@/lib/geo";
@@ -25,8 +25,10 @@ const status = route("status", async () => {
     );
   }
   // With a key but nowhere to save results, paid AI calls are refused: the page shows this reason up front.
-  const blockedReason = aiConfigured && !provider.isDemo ? paidCallsBlockedReason(config, store) : null;
-  if (!blockedReason && !store.persistent && config.isVercel) {
+  const noStorage = aiConfigured && !provider.isDemo ? paidCallsBlockedReason(config, store) : null;
+  // So does a pause after repeated failures, or a day's allowance that is used up; "Check again" asks anew.
+  const blockedReason = aiConfigured && !provider.isDemo ? (noStorage ?? (await paidCallRefusalReason("analysis"))) : null;
+  if (!noStorage && !store.persistent && config.isVercel) {
     warnings.push(
       config.allowUnsavedResults && aiConfigured
         ? "ALLOW_UNSAVED_RESULTS is on and no Redis store is connected: area research and analyses are only remembered by this browser, so the same work can be paid for again after a redeploy or from another device, and the daily AI limits are not reliable. Add Upstash Redis from the Vercel Marketplace (Storage tab)."

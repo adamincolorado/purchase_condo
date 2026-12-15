@@ -12,6 +12,11 @@
  * instances with Redis. With the local file or in-memory store there is one
  * process, which is exact too.
  *
+ * A second guard watches how paid calls end. Three failures in a row pause
+ * further calls of that kind for a few minutes, so a problem that repeats (a
+ * model setting the provider rejects, answers that never parse) is not paid
+ * for once per property.
+ *
  * Server-only.
  */
 import { ApiError } from "./api/server";
@@ -21,10 +26,26 @@ import { errorMessage } from "./util/async";
 
 export type BudgetKind = "analysis" | "safety";
 
-const LABEL: Record<BudgetKind, { what: string; env: string }> = {
-  analysis: { what: "property analyses", env: "MAX_ANALYSES_PER_DAY" },
-  safety: { what: "area safety research runs", env: "MAX_SAFETY_RESEARCH_PER_DAY" },
+const LABEL: Record<BudgetKind, { what: string; env: string; activity: string }> = {
+  analysis: { what: "property analyses", env: "MAX_ANALYSES_PER_DAY", activity: "Property analysis" },
+  safety: { what: "area safety research runs", env: "MAX_SAFETY_RESEARCH_PER_DAY", activity: "Area safety research" },
 };
+
+/** Failed attempts in a row before paid calls of that kind are paused. */
+export const FAILURES_BEFORE_PAUSE = 3;
+/** Failures further apart than this do not count as "in a row". */
+const FAILURE_WINDOW_SECONDS = 15 * 60;
+const PAUSE_SECONDS = 10 * 60;
+
+interface Pause {
+  /** Epoch milliseconds. */
+  until: number;
+  /** The failure that tripped it, as shown to the user. */
+  message: string;
+}
+
+const failuresKey = (kind: BudgetKind) => `budget:v2:failures:${kind}`;
+const pauseKey = (kind: BudgetKind) => `budget:v2:pause:${kind}`;
 
 function counterKey(kind: BudgetKind, now: Date): string {
   return `budget:v2:${kind}:${now.toISOString().slice(0, 10)}`;
@@ -52,19 +73,72 @@ export function paidCallsBlockedReason(
   );
 }
 
+function limitReached(kind: BudgetKind): string {
+  const { what, env } = LABEL[kind];
+  return `Today's limit of ${limitFor(kind)} ${what} has been reached. It resets at midnight UTC; raise ${env} to allow more.`;
+}
+
+/** Why paid calls of this kind are paused after repeated failures, or null. */
+async function pausedReason(kind: BudgetKind, store: Store, now: Date): Promise<string | null> {
+  const pause = await store.get<Pause>(pauseKey(kind));
+  if (!pause || typeof pause.until !== "number" || pause.until <= now.getTime()) return null;
+  const minutes = Math.max(1, Math.ceil((pause.until - now.getTime()) / 60_000));
+  const last = typeof pause.message === "string" && pause.message ? ` The last failure: ${pause.message}` : "";
+  return (
+    `${LABEL[kind].activity} is paused for about ${minutes} more ${minutes === 1 ? "minute" : "minutes"} because ${FAILURES_BEFORE_PAUSE} attempts in a row failed, and a failed attempt can still cost money.` +
+    `${last} It resumes by itself; if the cause needs fixing, fix it first.`
+  );
+}
+
 /**
- * Reserve one paid call for today, or throw when the day's ceiling is reached
- * or the call cannot be counted. Call it immediately before the model request.
+ * Throw when paid calls of this kind are switched off or paused. Counts
+ * nothing and ignores the day's ceiling: use it for follow-up work on a call
+ * that was already counted.
+ */
+export async function assertPaidCallsAllowed(kind: BudgetKind, now: Date = new Date()): Promise<void> {
+  const store = getStore();
+  const blocked = paidCallsBlockedReason(getConfig(), store);
+  if (blocked) throw new ApiError("not_configured", blocked);
+  const paused = await pausedReason(kind, store, now);
+  if (paused) throw new ApiError("not_configured", paused);
+}
+
+/**
+ * Why a new paid call of this kind would be refused right now (switched off,
+ * paused after failures, or the day's ceiling reached), or null. Counts nothing.
+ */
+export async function paidCallRefusalReason(kind: BudgetKind, now: Date = new Date()): Promise<string | null> {
+  const store = getStore();
+  const blocked = paidCallsBlockedReason(getConfig(), store);
+  if (blocked) return blocked;
+  const paused = await pausedReason(kind, store, now);
+  if (paused) return paused;
+  const used = await store.get<number>(counterKey(kind, now));
+  return typeof used === "number" && used >= limitFor(kind) ? limitReached(kind) : null;
+}
+
+/**
+ * Throw when a new paid call of this kind would be refused. Counts nothing, so
+ * it can run early (before photos are downloaded); `reserveDailyBudget` does
+ * the counting.
+ */
+export async function assertBudgetLeft(kind: BudgetKind, now: Date = new Date()): Promise<void> {
+  const reason = await paidCallRefusalReason(kind, now);
+  if (reason) throw new ApiError("not_configured", reason);
+}
+
+/**
+ * Reserve one paid call for today, or throw when the day's ceiling is reached,
+ * calls are paused, or the call cannot be counted. Call it immediately before
+ * the model request.
  *
  * Every refusal uses `not_configured`, which makes the browser stop its queue
  * and show the message instead of retrying each property in turn.
  */
 export async function reserveDailyBudget(kind: BudgetKind, now: Date = new Date()): Promise<void> {
-  const store = getStore();
-  const blocked = paidCallsBlockedReason(getConfig(), store);
-  if (blocked) throw new ApiError("not_configured", blocked);
+  await assertPaidCallsAllowed(kind, now);
 
-  const limit = limitFor(kind);
+  const store = getStore();
   let used: number;
   try {
     used = await store.increment(counterKey(kind, now), 2 * TTL.day);
@@ -75,12 +149,34 @@ export async function reserveDailyBudget(kind: BudgetKind, now: Date = new Date(
       "The results store could not be reached, so today's AI usage cannot be counted and paid calls are paused. Try again in a few minutes.",
     );
   }
-  if (used > limit) {
-    const { what, env } = LABEL[kind];
-    throw new ApiError(
-      "not_configured",
-      `Today's limit of ${limit} ${what} has been reached. It resets at midnight UTC; raise ${env} to allow more.`,
-    );
+  if (used > limitFor(kind)) throw new ApiError("not_configured", limitReached(kind));
+}
+
+/** A paid call of this kind worked: whatever failed before it was not a pattern. */
+export async function noteAiSuccess(kind: BudgetKind): Promise<void> {
+  // `delete` never throws (cache semantics).
+  await getStore().delete(failuresKey(kind));
+}
+
+/**
+ * A paid call of this kind ended in `error`. AI failures (the model's answer
+ * was unusable, it ran out of time, it declined, the provider rejected the
+ * request) are counted; the third in a row pauses that kind of call. Passing
+ * trouble such as rate limiting is not counted. Never throws: the caller's own
+ * error matters more than the bookkeeping.
+ */
+export async function noteAiFailure(kind: BudgetKind, error: unknown, now: Date = new Date()): Promise<void> {
+  if (!(error instanceof ApiError) || (error.code !== "ai_error" && error.code !== "ai_refused")) return;
+  try {
+    const store = getStore();
+    const failures = await store.increment(failuresKey(kind), FAILURE_WINDOW_SECONDS);
+    if (failures < FAILURES_BEFORE_PAUSE) return;
+    const pause: Pause = { until: now.getTime() + PAUSE_SECONDS * 1000, message: error.message };
+    await store.set(pauseKey(kind), pause, PAUSE_SECONDS);
+    await store.delete(failuresKey(kind));
+    console.warn(`[budget] ${kind}: ${failures} failures in a row; paused for ${PAUSE_SECONDS / 60} minutes (${error.message})`);
+  } catch (countError) {
+    console.warn(`[budget] could not record a failed ${kind} call: ${errorMessage(countError)}`);
   }
 }
 

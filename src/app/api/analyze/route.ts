@@ -18,6 +18,8 @@ export const maxDuration = 300;
 const SAFETY_MARGIN_MS = 15_000;
 /** Extra listing details are a bonus; the analysis does not wait long for them. */
 const DETAILS_TIMEOUT_MS = 20_000;
+/** An analysis that cannot get at least this long (details, photos, the model) is not started. */
+const MIN_ANALYSIS_MS = 110_000;
 const BUSY = "This property is already being analyzed by another request. Checking again shortly.";
 
 function samePlace(a: LatLng, b: LatLng): boolean {
@@ -81,7 +83,17 @@ export const POST = route("analyze", async (request: Request) => {
   if (usable) return ok<AnalyzeResponse>({ analysis: usable, cached: true });
 
   const analyze = async (): Promise<PropertyAnalysis> => {
+    // After a long wait for another request there may be too little time left to finish.
+    if (deadlineAt - Date.now() < MIN_ANALYSIS_MS) throw new ApiError("rate_limited", BUSY, 5);
     const enriched = await withTimeoutFallback(loadListingDetails(listing), DETAILS_TIMEOUT_MS, listing);
+    // The search sent a cut-down copy of this listing (short description, few
+    // photos). An analysis is kept for a year, so it waits for the whole thing.
+    if (listing.trimmed && listing.source !== "sample" && !enriched.detailsComplete) {
+      throw new ApiError(
+        "upstream_error",
+        "The full description and photos of this listing could not be loaded from the listing source, so the analysis was not started. Try again.",
+      );
+    }
     const input: AnalysisInput = {
       item: { listing: enriched, market: item.market, fingerprint: item.fingerprint },
       geo: geo ? withoutSig(geo) : null,
@@ -102,6 +114,7 @@ export const POST = route("analyze", async (request: Request) => {
 
   const { value, ranHere } = await runExclusive<PropertyAnalysis>({
     what: `analysis:${listing.id}`,
+    variant: force ? `replace:${replaces ?? ""}` : "",
     readResult: async () => current(await readStored()),
     work: analyze,
     waitUntil: deadlineAt - SAFETY_MARGIN_MS,

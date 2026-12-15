@@ -755,3 +755,215 @@ describe("search and status", () => {
     await second;
   });
 });
+
+describe("stop interrupts waits", () => {
+  it("frees the safety slots at once when stopped during a rate-limit wait, and the old runs stay silent", async () => {
+    apiMock.safety
+      .mockRejectedValueOnce(fail("rate_limited", "busy", 20))
+      .mockRejectedValueOnce(fail("rate_limited", "busy", 20));
+    const pipeline = await searched();
+    const areaKeys = new Set(Object.values(FIXTURE_AREAS).map((a) => a.area.key));
+    expect(areaKeys.size).toBeGreaterThan(2);
+    expect(apiMock.safety).toHaveBeenCalledTimes(2);
+    const waiting = safetyCalls().map((c) => c.area.area.key);
+
+    pipeline.actions.stop();
+    await advance(10);
+    expect(Object.values(pipeline.store.get().safetyRuns).every((r) => r.state === "stopped")).toBe(true);
+
+    pipeline.actions.resume();
+    // Far less than the 20 s wait: the stopped runs must have given their slots back.
+    await advance(10);
+    const resumed = safetyCalls().slice(2).map((c) => c.area.area.key);
+    expect(resumed).toEqual(expect.arrayContaining(waiting));
+    expect(resumed.length).toBeGreaterThanOrEqual(2);
+
+    await advance(60_000);
+    const state = pipeline.store.get();
+    expect(Object.values(state.safetyRuns).every((r) => r.state === "done")).toBe(true);
+    expect(Object.keys(state.safety).sort()).toEqual([...areaKeys].sort());
+    // The old runs sent nothing more after their wait.
+    expect(apiMock.safety).toHaveBeenCalledTimes(2 + areaKeys.size);
+  });
+
+  it("removes the job and sends no further request when stopped during an analysis rate-limit wait", async () => {
+    installDefaultApi(SINGLE_RESPONSE);
+    apiMock.analyze.mockRejectedValue(fail("rate_limited", "slow down", 30));
+    const pipeline = await searched();
+    expect(apiMock.analyze).toHaveBeenCalledTimes(1);
+    expect(pipeline.store.get().jobs[SINGLE_ID].state).toBe("waiting");
+    pipeline.actions.stop();
+    expect(pipeline.store.get().jobs).toEqual({});
+    await advance(120_000);
+    expect(apiMock.analyze).toHaveBeenCalledTimes(1);
+    expect(pipeline.store.get().jobs).toEqual({});
+    expect(pipeline.store.get().analyses).toEqual({});
+  });
+
+  it("sends no automatic retry when stopped during the pause before it", async () => {
+    installDefaultApi(SINGLE_RESPONSE);
+    apiMock.analyze.mockRejectedValue(fail("upstream_error", "down"));
+    const pipeline = await searched();
+    expect(apiMock.analyze).toHaveBeenCalledTimes(1);
+    pipeline.actions.stop();
+    await advance(10_000);
+    expect(apiMock.analyze).toHaveBeenCalledTimes(1);
+    expect(pipeline.store.get().jobs).toEqual({});
+  });
+});
+
+describe("research again survives stop and failure", () => {
+  it("is sent again on Resume after Stop while the refresh was running", async () => {
+    installDefaultApi(SINGLE_RESPONSE);
+    const pipeline = await searched();
+    const assessedAt = pipeline.store.get().safety[SINGLE_AREA_KEY].assessedAt;
+    const pending = deferred<never>();
+    apiMock.safety.mockReturnValueOnce(pending.promise);
+    pipeline.actions.retrySafety(SINGLE_AREA_KEY, { refresh: true });
+    await advance();
+    expect(safetyCalls()[1].options.refresh).toBe(true);
+    expect(pipeline.store.get().safetyRuns[SINGLE_AREA_KEY].state).toBe("running");
+
+    pipeline.actions.stop();
+    expect(pipeline.store.get().safetyRuns[SINGLE_AREA_KEY].state).toBe("stopped");
+    pipeline.actions.resume();
+    await advance();
+    const calls = safetyCalls();
+    expect(calls).toHaveLength(3);
+    expect(calls[2].options.refresh).toBe(true);
+    expect(calls[2].options.replaces).toBe(assessedAt);
+  });
+
+  it("is sent as a refresh on Resume when it was only queued at Stop", async () => {
+    const pipeline = await searched();
+    await advance(1_000);
+    const keys = [...new Set(Object.values(FIXTURE_AREAS).map((a) => a.area.key))];
+    expect(keys.length).toBeGreaterThan(2);
+    const before = apiMock.safety.mock.calls.length;
+    const gate = deferred<void>();
+    // Like the real client, a request that is aborted ends with an AbortError.
+    apiMock.safety.mockImplementation(
+      (area: ListingArea, options: { signal: AbortSignal }) =>
+        new Promise((resolve, reject) => {
+          options.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+          void gate.promise.then(() => resolve(fixtureSafetyResponse(area.area.key)));
+        }),
+    );
+    const [a, b, c] = keys;
+    for (const key of [a, b, c]) pipeline.actions.retrySafety(key, { refresh: true });
+    await advance();
+    expect(apiMock.safety.mock.calls.length - before).toBe(2);
+    expect(pipeline.store.get().safetyRuns[c].state).toBe("queued");
+
+    pipeline.actions.stop();
+    apiMock.safety.mockImplementation(async (area: ListingArea) => fixtureSafetyResponse(area.area.key));
+    pipeline.actions.resume();
+    await advance(100);
+    const resumed = safetyCalls().slice(before + 2);
+    const byKey = new Map(resumed.map((r) => [r.area.area.key, r.options]));
+    for (const key of [a, b, c]) {
+      expect(byKey.get(key)?.refresh, `refresh for ${key}`).toBe(true);
+      expect(byKey.get(key)?.replaces).toBe(FIXTURE_SAFETY[key].assessedAt);
+    }
+  });
+
+  it("retries a failed refresh as a refresh, and a plain retry is plain again once it succeeded", async () => {
+    installDefaultApi(SINGLE_RESPONSE);
+    const pipeline = await searched();
+    const assessedAt = pipeline.store.get().safety[SINGLE_AREA_KEY].assessedAt;
+    apiMock.safety.mockRejectedValueOnce(fail("ai_error", "research broke"));
+    pipeline.actions.retrySafety(SINGLE_AREA_KEY, { refresh: true });
+    await advance();
+    expect(pipeline.store.get().safetyRuns[SINGLE_AREA_KEY]).toEqual({ state: "failed", message: "research broke" });
+    // The assessment from before stays on screen.
+    expect(pipeline.store.get().safety[SINGLE_AREA_KEY].assessedAt).toBe(assessedAt);
+
+    pipeline.actions.retrySafety(SINGLE_AREA_KEY);
+    await advance();
+    expect(pipeline.store.get().safetyRuns[SINGLE_AREA_KEY].state).toBe("done");
+    let calls = safetyCalls();
+    expect(calls).toHaveLength(3);
+    expect(calls[2].options.refresh).toBe(true);
+    expect(calls[2].options.replaces).toBe(assessedAt);
+
+    pipeline.actions.retrySafety(SINGLE_AREA_KEY);
+    await advance();
+    calls = safetyCalls();
+    expect(calls).toHaveLength(4);
+    expect(calls[3].options.refresh).toBeUndefined();
+    expect(calls[3].options.replaces).toBeUndefined();
+  });
+
+  it("is forgotten by a new search", async () => {
+    installDefaultApi(SINGLE_RESPONSE);
+    const pipeline = await searched();
+    apiMock.safety.mockRejectedValueOnce(fail("ai_error", "research broke"));
+    pipeline.actions.retrySafety(SINGLE_AREA_KEY, { refresh: true });
+    await advance();
+    expect(pipeline.store.get().safetyRuns[SINGLE_AREA_KEY].state).toBe("failed");
+    await searched(pipeline);
+    const calls = safetyCalls();
+    expect(calls).toHaveLength(3);
+    expect(calls[2].options.refresh).toBeUndefined();
+    expect(calls[2].options.replaces).toBeUndefined();
+  });
+
+  it("is forgotten by signing out", async () => {
+    installDefaultApi(SINGLE_RESPONSE);
+    apiMock.logout.mockResolvedValue(undefined);
+    const pipeline = await searched();
+    apiMock.safety.mockRejectedValueOnce(fail("ai_error", "research broke"));
+    pipeline.actions.retrySafety(SINGLE_AREA_KEY, { refresh: true });
+    await advance();
+    await pipeline.actions.signOut();
+    await searched(pipeline);
+    const calls = safetyCalls();
+    expect(calls).toHaveLength(3);
+    expect(calls[2].options.refresh).toBeUndefined();
+  });
+});
+
+describe("analyses in flight after stop", () => {
+  it("does not start extra analyses when aborted runs finish after a newer run took their listings", async () => {
+    const limit = FIXTURE_STATUS_DEMO.limits.analyzeConcurrency;
+    const pending: { id: string; resolve: () => void; reject: (e: unknown) => void }[] = [];
+    apiMock.analyze.mockImplementation(
+      (payload: { item: SearchListing }) =>
+        new Promise((resolve, reject) => {
+          pending.push({
+            id: payload.item.listing.id,
+            resolve: () => resolve({ analysis: fixtureAnalysisFor(payload.item), cached: false }),
+            reject,
+          });
+        }),
+    );
+    const pipeline = await searched();
+    expect(pending).toHaveLength(limit);
+    const oldRuns = pending.splice(0);
+
+    pipeline.actions.stop();
+    expect(pipeline.store.get().jobs).toEqual({});
+    // A newer run takes the same listings, up to the limit.
+    for (const old of oldRuns) pipeline.actions.analyzeOne(old.id);
+    await advance();
+    expect(pending).toHaveLength(limit);
+    expect(apiMock.analyze).toHaveBeenCalledTimes(limit * 2);
+    // One more listing waits for a free slot.
+    const extra = ELIGIBLE_IDS.find((id) => !oldRuns.some((o) => o.id === id)) as string;
+    pipeline.actions.analyzeOne(extra);
+    await advance();
+    expect(apiMock.analyze).toHaveBeenCalledTimes(limit * 2);
+    expect(pipeline.store.get().jobs[extra].state).toBe("queued");
+
+    // The old requests settle late. Their finishing must not free the newer run's slots.
+    for (const old of oldRuns) old.reject(new DOMException("Aborted", "AbortError"));
+    await advance(100);
+    expect(apiMock.analyze).toHaveBeenCalledTimes(limit * 2);
+    expect(pipeline.store.get().jobs[extra].state).toBe("queued");
+
+    // Once a newer request finishes, the waiting listing starts.
+    pending[0].resolve();
+    await advance(100);
+    expect(apiMock.analyze).toHaveBeenCalledTimes(limit * 2 + 1);
+  });
+});

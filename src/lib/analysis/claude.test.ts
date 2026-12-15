@@ -324,3 +324,75 @@ describe("analyzeWithClaude: failures", () => {
     await expect(analyzeWithClaude(input(), baseDeps(run))).rejects.toBeInstanceOf(ApiError);
   });
 });
+
+describe("analyzeWithClaude: beforeModelCall", () => {
+  it("runs once, after the photos were loaded and before the model request", async () => {
+    const order: string[] = [];
+    const loadPhotos = vi.fn(async () => {
+      order.push("photos");
+      return batchOf([photo(1)]);
+    });
+    const beforeModelCall = vi.fn(async () => {
+      order.push("hook");
+    });
+    const { run } = scriptedRunner([
+      () => {
+        order.push("model");
+        return answer();
+      },
+    ]);
+    await analyzeWithClaude(input(), { ...baseDeps(run, loadPhotos), beforeModelCall });
+    expect(beforeModelCall).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["photos", "hook", "model"]);
+  });
+
+  it("is awaited: the model request does not start until it has finished", async () => {
+    let finishHook!: () => void;
+    const beforeModelCall = vi.fn(() => new Promise<void>((resolve) => (finishHook = resolve)));
+    const { run, calls } = scriptedRunner([answer()]);
+    const pending = analyzeWithClaude(input(), { ...baseDeps(run), beforeModelCall });
+    await vi.waitFor(() => expect(beforeModelCall).toHaveBeenCalled());
+    expect(calls).toHaveLength(0);
+    finishHook();
+    await pending;
+    expect(calls).toHaveLength(1);
+  });
+
+  it("stops the request when it rejects, and that same error reaches the caller", async () => {
+    const refusal = new ApiError("not_configured", "Today's limit has been reached.");
+    const { run, calls } = scriptedRunner([answer()]);
+    const error = await analyzeWithClaude(input(), {
+      ...baseDeps(run),
+      beforeModelCall: async () => {
+        throw refusal;
+      },
+    }).catch((e) => e);
+    expect(error).toBe(refusal);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("is not called when there is too little time left for the model", async () => {
+    const beforeModelCall = vi.fn(async () => {});
+    const { run, calls } = scriptedRunner([answer()]);
+    const error = await analyzeWithClaude(input(), {
+      ...baseDeps(run),
+      deadlineAt: Date.now() + 30_000,
+      beforeModelCall,
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.code).toBe("upstream_error");
+    expect(error.message).toMatch(/took too long/);
+    expect(beforeModelCall).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("is not called when the photo loader fails", async () => {
+    const beforeModelCall = vi.fn(async () => {});
+    const { run } = scriptedRunner([answer()]);
+    await analyzeWithClaude(input(), {
+      ...baseDeps(run, vi.fn(async () => Promise.reject(new Error("disk full")))),
+      beforeModelCall,
+    }).catch(() => {});
+    expect(beforeModelCall).not.toHaveBeenCalled();
+  });
+});

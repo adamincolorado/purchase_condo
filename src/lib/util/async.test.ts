@@ -66,6 +66,58 @@ describe("mapLimit", () => {
   });
 });
 
+describe("sleep", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("resolves after the given time when there is no signal", async () => {
+    const done = vi.fn();
+    void sleep(1_000).then(done);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves after the given time when a signal is given but never aborts", async () => {
+    const controller = new AbortController();
+    const done = vi.fn();
+    void sleep(500, controller.signal).then(done);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves as soon as the signal aborts, without rejecting", async () => {
+    const controller = new AbortController();
+    const done = vi.fn();
+    const failed = vi.fn();
+    void sleep(60_000, controller.signal).then(done, failed);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(done).not.toHaveBeenCalled();
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(failed).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("resolves immediately when the signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const done = vi.fn();
+    void sleep(60_000, controller.signal).then(done);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe("chunk", () => {
   it("splits into slices with a shorter last one", () => {
     expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
