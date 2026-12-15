@@ -34,6 +34,7 @@ import {
   emptyUsage,
   estimateCostUsd,
   finalText,
+  InterruptedAnswerError,
   isPassingTrouble,
   isTimeout,
   type MessageRunner,
@@ -428,6 +429,10 @@ function finishLater(error: unknown, area: AreaRef): ApiError {
 /**
  * Send a request that follows paid work. Passing trouble at the provider is
  * waited out while there is time, because giving up would throw that work away.
+ *
+ * An answer that broke off part-way may itself have been charged. It is sent
+ * again only while `repeatInterrupted` holds, that is, when giving up would
+ * cost more than the repeat.
  */
 async function runPatiently(
   run: MessageRunner,
@@ -435,12 +440,14 @@ async function runPatiently(
   timeLeftMs: () => number,
   minMs: number,
   pause: (ms: number) => Promise<void>,
+  repeatInterrupted = true,
 ): Promise<BetaMessage> {
   for (let retry = 0; ; retry++) {
     try {
       return await runWithFallbacks(run, body, { timeoutMs: Math.max(minMs, timeLeftMs()) });
     } catch (error) {
       if (!isPassingTrouble(error) || retry >= PATIENT_RETRIES) throw error;
+      if (!repeatInterrupted && error instanceof InterruptedAnswerError) throw error;
       const hinted = toApiError(error, "").retryAfterSeconds;
       const waitMs = Math.min(20_000, hinted ? hinted * 1000 : 4_000 * (retry + 1));
       if (timeLeftMs() - waitMs < minMs) throw error;
@@ -604,6 +611,8 @@ export async function researchAreaSafety(area: AreaRef, deps: ResearchDeps = {})
         () => deadline - Date.now(),
         MIN_EXTRACTION_MS,
         pause,
+        // With the findings stored, a later attempt repeats only this step anyway.
+        !keptForRetry,
       );
       assertCompleted(extractionMessage, what);
       extraction = parseExtraction(extractionMessage);

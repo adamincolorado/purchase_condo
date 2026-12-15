@@ -964,6 +964,42 @@ describe("a failed research again and the bulk retry", () => {
     },
   );
 
+  it("is not repeated by Resume when the answer never arrived: the server may have carried on and paid", async () => {
+    installDefaultApi(SINGLE_RESPONSE);
+    const pipeline = await searched();
+    const assessedAt = pipeline.store.get().safety[SINGLE_AREA_KEY].assessedAt;
+    // The request and its one automatic retry both fail before an answer comes back.
+    apiMock.safety.mockRejectedValueOnce(fail("network", "offline")).mockRejectedValueOnce(fail("network", "offline"));
+    pipeline.actions.retrySafety(SINGLE_AREA_KEY, { refresh: true });
+    await advance(10_000);
+    expect(pipeline.store.get().safetyRuns[SINGLE_AREA_KEY]).toMatchObject({ state: "failed", ownRetry: true });
+    expect(safetyCalls()).toHaveLength(3);
+    expect(safetyCell(pipeline)?.retry).toBeUndefined();
+
+    pipeline.actions.resume();
+    await advance(5_000);
+    expect(safetyCalls()).toHaveLength(3);
+
+    pipeline.actions.retrySafety(SINGLE_AREA_KEY);
+    await advance();
+    const calls = safetyCalls();
+    expect(calls).toHaveLength(4);
+    expect(calls[3].options.refresh).toBe(true);
+    expect(calls[3].options.replaces).toBe(assessedAt);
+    expect(pipeline.store.get().safetyRuns[SINGLE_AREA_KEY]).toEqual({ state: "done" });
+  });
+
+  it("leaves a first research whose answer never arrived to Resume", async () => {
+    installDefaultApi(SINGLE_RESPONSE);
+    apiMock.safety.mockRejectedValueOnce(fail("network", "offline")).mockRejectedValueOnce(fail("network", "offline"));
+    const pipeline = await searched();
+    await advance(10_000);
+    const run = pipeline.store.get().safetyRuns[SINGLE_AREA_KEY];
+    expect(run.state).toBe("failed");
+    expect(run.ownRetry).toBeUndefined();
+    expect(safetyCell(pipeline)?.retry).toBeDefined();
+  });
+
   it("still counts the area as assessed in the funnel, with nothing to retry there", async () => {
     installDefaultApi(SINGLE_RESPONSE);
     const pipeline = await searched();
@@ -1115,6 +1151,40 @@ describe("a block that lifts by itself", () => {
     await advance(33_000);
     expect(apiMock.status).toHaveBeenCalledTimes(3);
     expect(pipeline.store.get().aiBlocked).toBeNull();
+  });
+
+  it("keeps quiet when its own check fails, and asks again a minute later", async () => {
+    apiMock.status.mockReset();
+    apiMock.status.mockResolvedValueOnce(blockedFor(120));
+    apiMock.status.mockRejectedValueOnce(fail("network", "offline"));
+    apiMock.status.mockResolvedValue(open());
+    const pipeline = await started();
+    const before = pipeline.store.get().status;
+    await advance(123_000);
+    expect(apiMock.status).toHaveBeenCalledTimes(2);
+    // Nothing on screen changed: no error banner, the same status object, still blocked.
+    expect(pipeline.store.get().status).toBe(before);
+    expect(pipeline.store.get().status).toMatchObject({ phase: "ready", error: null });
+    expect(pipeline.store.get().aiBlocked).toMatch(/paused/);
+
+    await advance(59_000);
+    expect(apiMock.status).toHaveBeenCalledTimes(2);
+    await advance(4_000);
+    expect(apiMock.status).toHaveBeenCalledTimes(3);
+    expect(pipeline.store.get().aiBlocked).toBeNull();
+  });
+
+  it("shows the error when a check the user asked for fails, and keeps the last known status", async () => {
+    apiMock.status.mockReset();
+    apiMock.status.mockResolvedValueOnce(blockedFor(null));
+    apiMock.status.mockRejectedValueOnce(fail("network", "offline"));
+    const pipeline = await started();
+    await pipeline.actions.loadStatus();
+    const status = pipeline.store.get().status;
+    expect(status.phase).toBe("error");
+    expect(status.error).toBeTruthy();
+    expect(status.data).not.toBeNull();
+    expect(pipeline.store.get().aiBlocked).toMatch(/paused/);
   });
 
   it("does not poll for a block the server gives no time for", async () => {

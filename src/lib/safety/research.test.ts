@@ -867,8 +867,6 @@ describe("researchAreaSafety", () => {
           [() => inStream("rate_limit_error"), "rate_limited"],
           [() => inStream("api_error"), "upstream_error"],
           [lostConnection, "upstream_error"],
-          // The answer had begun: an AI failure anywhere else, but here the findings make a retry cheap.
-          [() => new InterruptedAnswerError(new Anthropic.APIConnectionError({ message: "down" })), "upstream_error"],
         ];
         for (const [make, code] of cases) {
           const { run, calls } = scriptedRunner([textMessage("memo"), make(), make(), make()]);
@@ -881,6 +879,48 @@ describe("researchAreaSafety", () => {
           expect(calls).toHaveLength(4);
           expect(sleep).toHaveBeenCalledTimes(2);
         }
+      });
+
+      describe("an answer that broke off part-way in the last step", () => {
+        const interrupted = () => new InterruptedAnswerError(new Anthropic.APIConnectionError({ message: "down" }));
+
+        it("is not sent again in the same request when the findings are saved: it may have been charged, and a later attempt repeats only this step", async () => {
+          for (const extra of [{ saveMemo: async () => true }, { savedMemo: memo() }]) {
+            const replies = "savedMemo" in extra ? [] : [textMessage("memo")];
+            const { run, calls } = scriptedRunner([...replies, interrupted(), extractionJson()]);
+            const { sleep } = sleeps();
+            const error = await researchAreaSafety(area, { ...deps(run), sleep, ...extra }).catch((e) => e);
+            expect(error).toBeInstanceOf(ApiError);
+            // Passing trouble, so the findings are kept and the page tries the cheap step once more.
+            expect(error.code).toBe("upstream_error");
+            expect(error.message).toMatch(/research itself is saved/);
+            expect(calls).toHaveLength(replies.length + 1);
+            expect(sleep).not.toHaveBeenCalled();
+          }
+        });
+
+        it("is sent again when the findings could not be saved: giving up would cost the whole research", async () => {
+          for (const extra of [{}, { saveMemo: async () => false }]) {
+            const { run, calls } = scriptedRunner([textMessage("memo"), interrupted(), extractionJson()]);
+            const { sleep } = sleeps();
+            const result = await researchAreaSafety(area, { ...deps(run), sleep, ...extra });
+            expect(result.method).toBe("ai_web_research");
+            expect(calls).toHaveLength(3);
+            expect(calls[2].messages).toEqual(calls[1].messages);
+            expect(sleep).toHaveBeenCalledTimes(1);
+          }
+        });
+
+        it("ends as an AI failure when it keeps breaking off and the findings could not be saved", async () => {
+          const { run, calls } = scriptedRunner([textMessage("memo"), interrupted(), interrupted(), interrupted()]);
+          const { sleep } = sleeps();
+          const error = await researchAreaSafety(area, { ...deps(run), sleep }).catch((e) => e);
+          expect(error).toBeInstanceOf(ApiError);
+          expect(error.code).toBe("ai_error");
+          expect(error.message).toMatch(/broke off part-way/);
+          expect(calls).toHaveLength(4);
+          expect(sleep).toHaveBeenCalledTimes(2);
+        });
       });
 
       it("still treats an answer that cannot be used as a failure of the findings, saved or not", async () => {
@@ -952,6 +992,17 @@ describe("researchAreaSafety", () => {
         it("retries passing trouble on the resumed request with the injected sleep", async () => {
           const trouble = new Anthropic.InternalServerError(503, {}, "x", new Headers());
           const { run, calls } = scriptedRunner([first(), trouble, textMessage("the closing memo"), extractionJson()]);
+          const wait = sleep();
+          const result = await researchAreaSafety(area, { ...deps(run), sleep: wait });
+          expect(calls).toHaveLength(4);
+          expect(calls[2].messages).toEqual(calls[1].messages);
+          expect(wait).toHaveBeenCalledTimes(1);
+          expect(result.method).toBe("ai_web_research");
+        });
+
+        it("sends the resumed request again when its answer broke off part-way: the first part is paid for", async () => {
+          const interrupted = new InterruptedAnswerError(new Anthropic.APIConnectionError({ message: "down" }));
+          const { run, calls } = scriptedRunner([first(), interrupted, textMessage("the closing memo"), extractionJson()]);
           const wait = sleep();
           const result = await researchAreaSafety(area, { ...deps(run), sleep: wait });
           expect(calls).toHaveLength(4);

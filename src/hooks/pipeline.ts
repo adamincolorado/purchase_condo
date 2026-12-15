@@ -68,8 +68,13 @@ const RETRY_FREE_CALL: readonly string[] = ["network", "upstream_error", "intern
  * automatically, because the failed attempt may already have been billed.
  */
 const RETRY_PAID_CALL: readonly string[] = ["network", "upstream_error"];
-/** Failures after which the paid work may already have been charged. */
-const MAY_BE_CHARGED: readonly string[] = ["ai_error", "ai_refused", "internal"];
+/**
+ * Failures after which the paid work may already have been charged. "network" is among them:
+ * the answer never arrived, and the server may have carried on and failed after paying.
+ */
+const MAY_BE_CHARGED: readonly string[] = ["ai_error", "ai_refused", "internal", "network"];
+/** After a background status check that failed, look again this soon. */
+const RECHECK_AFTER_ERROR_SECONDS = 60;
 
 /** One automatic retry for the failure codes in `codes`. */
 async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal, codes: readonly string[] = RETRY_FREE_CALL): Promise<T> {
@@ -148,15 +153,26 @@ export function createPipeline(): Pipeline {
     const ms = Math.min((seconds + 2) * 1000, 2_000_000_000);
     recheckTimer = setTimeout(() => {
       recheckTimer = null;
-      if (get().aiBlocked) void loadStatus();
+      if (get().aiBlocked) void refreshStatus(true);
     }, ms);
   }
 
   async function loadStatus(): Promise<void> {
+    return refreshStatus(false);
+  }
+
+  /**
+   * Load the server's status. `background` marks the timer's own check: nobody asked for it, so
+   * a failure shows nothing (no error banner, no search form resetting under the user's hands)
+   * and the check is repeated a little later.
+   */
+  async function refreshStatus(background: boolean): Promise<void> {
     statusController?.abort();
     const ctl = new AbortController();
     statusController = ctl;
-    set((s) => ({ status: { ...s.status, phase: s.status.data ? s.status.phase : "loading", error: null } }));
+    if (!background) {
+      set((s) => ({ status: { ...s.status, phase: s.status.data ? s.status.phase : "loading", error: null } }));
+    }
     try {
       const data = await api.status(ctl.signal);
       if (ctl.signal.aborted) return;
@@ -170,6 +186,10 @@ export function createPipeline(): Pipeline {
       recheckLater(data.ai.blockedReason ? data.ai.recheckAfterSeconds : null);
     } catch (error) {
       if (handleCommon(error)) return;
+      if (background && get().status.data) {
+        if (get().aiBlocked) recheckLater(RECHECK_AFTER_ERROR_SECONDS);
+        return;
+      }
       set((s) => ({ status: { phase: "error", data: s.status.data, error: describe(error).message } }));
     }
   }
