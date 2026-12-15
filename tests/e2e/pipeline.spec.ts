@@ -1,0 +1,324 @@
+import { test, expect, type Page } from "@playwright/test";
+import { mockApi, type MockOptions } from "./mock-api";
+
+const FAST: MockOptions["delays"] = { safety: 60, analyze: 40, geo: 20, areas: 20, search: 20 };
+
+async function run(page: Page, options: MockOptions = {}) {
+  const api = await mockApi(page, { delays: FAST, ...options });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  return api;
+}
+
+const funnel = (page: Page, id: string) => page.getByTestId(`funnel-${id}`);
+const cards = (page: Page) => page.getByTestId("result-card");
+
+async function settle(page: Page) {
+  // The run is over when Stop disappears from the search form.
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 30_000 });
+}
+
+test("demo banner and status are shown", async ({ page }: { page: Page }) => {
+  await mockApi(page);
+  await page.goto("/");
+  await expect(page.getByText("Demo mode:")).toBeVisible();
+  await expect(page.getByText("sample listings and invented safety scores, nothing here is real")).toBeVisible();
+  await expect(page.getByLabel("System status")).toContainText("Sample data");
+  await expect(page.getByLabel("System status")).toContainText("fixture-model");
+});
+
+test("full run reaches ranked results with the funnel counts", async ({ page }: { page: Page }) => {
+  const api = await run(page);
+  await settle(page);
+
+  await expect(funnel(page, "found")).toHaveText("14");
+  await expect(funnel(page, "safety")).toHaveText("−2");
+  await expect(funnel(page, "highway")).toHaveText("−1");
+  await expect(funnel(page, "rail")).toHaveText("−2");
+  await expect(funnel(page, "eligible")).toHaveText("8");
+  await expect(funnel(page, "analyzed")).toHaveText("5");
+
+  // 7 areas researched once each, 5 automatic analyses.
+  expect(new Set(api.safetyRequests).size).toBe(7);
+  expect(api.safetyRequests).toHaveLength(7);
+  expect(api.analyzeRequests).toHaveLength(5);
+
+  // Ranked by deal score, best first.
+  const scores = await page.getByTestId("card-deal").locator("p.num").allTextContents();
+  const numbers = scores.map(Number);
+  expect(numbers).toHaveLength(5);
+  expect([...numbers].sort((a, b) => b - a)).toEqual(numbers);
+
+  // Eligible but not analyzed cards are visible with their state.
+  await expect(page.locator('[data-status="not_analyzed"]')).toHaveCount(3);
+  // A listing waiting on a missing geo result is not removed, and can be retried.
+  await expect(page.getByTestId("waiting-row")).toContainText("could not be completed");
+});
+
+test("changing a buffer re-filters without a network call", async ({ page }: { page: Page }) => {
+  const api = await run(page);
+  await settle(page);
+  const before = api.total();
+  await expect(funnel(page, "highway")).toHaveText("−1");
+
+  await page.getByLabel("Highway buffer").fill("1500");
+  await expect(funnel(page, "highway")).toHaveText("−3");
+  await expect(funnel(page, "eligible")).toHaveText("6");
+
+  await page.getByRole("checkbox", { name: /Major arterials/ }).uncheck();
+  await expect(funnel(page, "highway")).toHaveText("−1");
+
+  await page.getByLabel("Rail buffer").fill("3000");
+  await expect(funnel(page, "rail")).not.toHaveText("−2");
+  expect(api.total()).toBe(before);
+});
+
+test("overriding an area re-filters instantly", async ({ page }: { page: Page }) => {
+  const api = await run(page);
+  await settle(page);
+  const before = api.total();
+
+  const maple = page.getByRole("radiogroup", { name: /Safety decision for Maple Ridge/ });
+  await maple.getByText("Block", { exact: true }).click();
+  await expect(funnel(page, "safety")).toHaveText("\u22125");
+  await expect(page.getByTestId("area-row").filter({ hasText: "Maple Ridge" })).toContainText("Blocked by you");
+
+  const depot = page.getByRole("radiogroup", { name: /Safety decision for Old Depot/ });
+  await depot.getByText("Allow", { exact: true }).click();
+  // Maple Ridge now removes 3 (one was already on rail); Old Depot removes none.
+  await expect(funnel(page, "safety")).toHaveText("\u22123");
+  expect(api.total()).toBe(before);
+});
+
+test("an area that could not be assessed is flagged, not blocked", async ({ page }: { page: Page }) => {
+  await run(page);
+  await settle(page);
+  const row = page.getByTestId("area-row").filter({ hasText: "Millbrook" });
+  await expect(row).toContainText("Not researched (no AI key)");
+  await expect(row).not.toContainText("Below your minimum");
+});
+
+test("analyze error shows a retry that works; transient errors retry once automatically", async ({ page }: { page: Page }) => {
+  const api = await run(page, {
+    analyzeErrors: { "sample:fx-1": [{ status: 502, code: "upstream_error" }, { status: 502, code: "upstream_error" }] },
+  });
+  await settle(page);
+  const card = page.locator('[data-listing="sample:fx-1"]');
+  await expect(card).toHaveAttribute("data-status", "failed");
+  expect(api.analyzeRequests.filter((r) => r.id === "sample:fx-1")).toHaveLength(2);
+
+  await card.getByRole("button", { name: "Retry" }).click();
+  await expect(card).toHaveAttribute("data-status", "analyzed");
+  expect(api.analyzeRequests.filter((r) => r.id === "sample:fx-1")).toHaveLength(3);
+});
+
+test("rate limits wait and retry; refusals do not retry", async ({ page }: { page: Page }) => {
+  const api = await run(page, {
+    analyzeErrors: {
+      "sample:fx-8": [{ status: 429, code: "rate_limited", retryAfterSeconds: 1 }],
+      "sample:fx-1": [{ status: 422, code: "ai_refused" }],
+    },
+  });
+  await settle(page);
+  await expect(page.locator('[data-listing="sample:fx-8"]')).toHaveAttribute("data-status", "analyzed");
+  expect(api.analyzeRequests.filter((r) => r.id === "sample:fx-8")).toHaveLength(2);
+  const refused = page.locator('[data-listing="sample:fx-1"]');
+  await expect(refused).toHaveAttribute("data-status", "declined");
+  await expect(refused).toContainText("The AI declined to analyze this listing");
+  expect(api.analyzeRequests.filter((r) => r.id === "sample:fx-1")).toHaveLength(1);
+});
+
+test("missing AI key stops the queue and explains the setup", async ({ page }: { page: Page }) => {
+  const notConfigured = Object.fromEntries(
+    ["1", "3", "4", "8", "9", "11", "12", "13"].map((n) => [`sample:fx-${n}`, [{ status: 400, code: "not_configured" as const, message: "No analysis key is configured." }]]),
+  );
+  const api = await run(page, { analyzeErrors: notConfigured });
+  await expect(page.getByRole("alert").filter({ hasText: "AI analysis is not set up" })).toBeVisible();
+  await settle(page);
+  // Concurrency is 2, so at most two calls were in flight when the first one failed.
+  expect(api.analyzeRequests.length).toBeLessThanOrEqual(2);
+  await expect(funnel(page, "analyzed")).toHaveText("0");
+});
+
+test("money guard: five automatic analyses, then an explicit button", async ({ page }: { page: Page }) => {
+  const api = await run(page);
+  await settle(page);
+  expect(api.analyzeRequests).toHaveLength(5);
+
+  const guard = page.getByTestId("money-guard");
+  await expect(guard).toContainText("stops after 5 properties");
+  const button = guard.getByRole("button", { name: "Analyze 3 more properties" });
+  await expect(button).toBeVisible();
+  await button.click();
+  await expect(funnel(page, "analyzed")).toHaveText("8");
+  expect(api.analyzeRequests).toHaveLength(8);
+  await expect(page.getByTestId("money-guard")).toHaveCount(0);
+});
+
+test("a filter change after the run never analyzes automatically", async ({ page }: { page: Page }) => {
+  const api = await run(page);
+  await settle(page);
+  await page.getByLabel("Highway buffer").fill("100");
+  await page.waitForTimeout(500);
+  expect(api.analyzeRequests).toHaveLength(5);
+});
+
+test("retrying the road and rail check makes the pending listing eligible", async ({ page }: { page: Page }) => {
+  const api = await run(page);
+  await settle(page);
+  await page.getByTestId("waiting-row").getByRole("button", { name: /Retry road and rail check/ }).click();
+  await expect(funnel(page, "eligible")).toHaveText("9");
+  await expect(page.getByTestId("waiting-row")).toHaveCount(0);
+  expect(api.calls.geo).toBe(2);
+  // Listing became eligible after the cap was used: waits for the user.
+  await expect(page.getByTestId("money-guard")).toContainText("Analyze 4 more properties");
+});
+
+test("Stop cancels work in flight", async ({ page }: { page: Page }) => {
+  const api = await run(page, { delays: { ...FAST, safety: 800 } });
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  const count = api.analyzeRequests.length;
+  await page.waitForTimeout(1200);
+  expect(api.analyzeRequests.length).toBe(count);
+  await expect(page.getByTestId("area-row").first().getByRole("button", { name: "Retry" })).toBeVisible();
+});
+
+test("settings, overrides and analyses persist across a reload; no search runs by itself", async ({ page }: { page: Page }) => {
+  const api = await run(page);
+  await settle(page);
+  expect(api.analyzeRequests).toHaveLength(5);
+
+  await page.getByLabel("ZIP code").fill("44060");
+  await page.getByLabel("Minimum area safety score").fill("70");
+  await page.getByRole("radiogroup", { name: /Safety decision for Orchard Park/ }).getByText("Block", { exact: true }).click();
+
+  await page.reload();
+  await expect(page.getByLabel("ZIP code")).toHaveValue("44060");
+  await expect(page.getByLabel("Minimum area safety score")).toHaveValue("70");
+  await page.waitForTimeout(500);
+  expect(api.calls.search).toBe(1); // restored, not re-run
+  await expect(cards(page)).toHaveCount(0);
+
+  // Searching again: the five analyses come from localStorage, never the model.
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.locator('[data-status="analyzed"]').first()).toBeVisible();
+  await settle(page);
+  const secondRunIds = api.analyzeRequests.slice(5).map((r) => r.id);
+  const firstRunIds = api.analyzeRequests.slice(0, 5).map((r) => r.id);
+  for (const id of secondRunIds) expect(firstRunIds).not.toContain(id);
+  await expect(page.getByTestId("area-row").filter({ hasText: "Orchard Park" })).toContainText("Blocked by you");
+});
+
+test("a changed listing is flagged and re-analyzed only on request", async ({ page }: { page: Page }) => {
+  const api = await run(page, { cachedAnalyses: ["sample:fx-8"] });
+  await settle(page);
+  const card = page.locator('[data-listing="sample:fx-8"]');
+  await expect(card).toContainText("Listing changed since this analysis");
+  expect(api.analyzeRequests.filter((r) => r.id === "sample:fx-8")).toHaveLength(0);
+  await card.getByRole("button", { name: "Re-analyze" }).click();
+  await expect.poll(() => api.analyzeRequests.filter((r) => r.id === "sample:fx-8" && r.force).length).toBe(1);
+});
+
+test("removed listings are grouped by first reason and list every reason in words", async ({ page }: { page: Page }) => {
+  await run(page);
+  await settle(page);
+  const list = page.getByTestId("removed-list");
+  await expect(list).not.toHaveAttribute("open", "");
+  await list.locator("summary").click();
+  await expect(list.getByTestId("removed-row")).toHaveCount(5);
+  await expect(list.getByRole("region", { name: /unsafe area/i })).toHaveCount(1);
+  await expect(list).toContainText("412 ft from I 90");
+  await expect(list).toContainText("inside the 500 ft highway buffer");
+  // Rail at 1,380 ft against a 2,000 ft buffer.
+  await expect(list).toContainText("1,380 ft from Lakeshore rail line (main line)");
+  // A listing removed for safety also shows its road and rail reasons.
+  const multi = list.getByTestId("removed-row").filter({ hasText: "301 Rail Yard Ln" });
+  await expect(multi.locator("ul li")).toHaveCount(3);
+  await expect(multi).toContainText("below your minimum");
+});
+
+test("property detail shows the labelled strengths and weaknesses and photo references", async ({ page }: { page: Page }) => {
+  await run(page);
+  await settle(page);
+  await page.locator('[data-listing="sample:fx-8"]').getByRole("button", { name: /7720 Gulf Stream Way #B6/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  for (const group of ["location", "property", "unit"]) {
+    const g = dialog.getByTestId(`sw-${group}`);
+    await expect(g.getByText("Strengths", { exact: false }).first()).toBeVisible();
+    await expect(g.getByText("Weaknesses", { exact: false }).first()).toBeVisible();
+  }
+  await expect(dialog.getByRole("heading", { name: /Location/ })).toBeVisible();
+  await expect(dialog.getByText(/Photo 1 of/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Show photo 3" }).first().click();
+  await expect(dialog.getByText(/Photo 3 of/)).toBeVisible();
+  await expect(dialog.getByText("About this analysis")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).not.toBeVisible();
+});
+
+test("search failure shows an error with a retry", async ({ page }: { page: Page }) => {
+  await mockApi(page, { searchError: { status: 502, code: "upstream_error", message: "The listings source is unavailable." } });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "The search failed" })).toContainText("The listings source is unavailable.");
+  await expect(page.getByRole("button", { name: /Try again/ })).toBeVisible();
+});
+
+test("search form validates input", async ({ page }: { page: Page }) => {
+  await mockApi(page);
+  await page.goto("/");
+  await page.getByLabel("ZIP code").fill("12");
+  await expect(page.getByText("Enter a 5-digit ZIP code.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Search", exact: true })).toBeDisabled();
+});
+
+test("an invalid signature is not retried and asks the user to search again", async ({ page }: { page: Page }) => {
+  const sig = Object.fromEntries(
+    ["1", "3", "4", "8", "9", "11", "12", "13"].map((n) => [`sample:fx-${n}`, [{ status: 400, code: "invalid_signature" as const }, { status: 400, code: "invalid_signature" as const }]]),
+  );
+  const api = await run(page, { analyzeErrors: sig });
+  await expect(page.getByRole("alert").filter({ hasText: "These search results are out of date. Search again." })).toBeVisible();
+  await settle(page);
+  expect(api.analyzeRequests.length).toBeLessThanOrEqual(2);
+  await page.getByRole("button", { name: "Search again" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "out of date" })).toHaveCount(0);
+  await expect.poll(() => api.calls.search).toBe(2);
+});
+
+test("cost estimate before a run and a running total after", async ({ page }: { page: Page }) => {
+  await mockApi(page, { delays: FAST });
+  await page.goto("/");
+  await expect(page.getByTestId("cost-hint")).toContainText("Estimate");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await settle(page);
+  await expect(page.getByTestId("funnel-analyzed-extra")).toContainText("Spent this session: about $0.70");
+  await expect(page.getByTestId("cost-hint")).toHaveCount(0);
+});
+
+test("the AI-not-configured banner shows the server's own message", async ({ page }: { page: Page }) => {
+  await run(page, {
+    analyzeErrors: Object.fromEntries(
+      ["1", "3", "4", "8", "9", "11", "12", "13"].map((n) => [`sample:fx-${n}`, [{ status: 400, code: "not_configured" as const, message: "The daily analysis limit is reached." }]]),
+    ),
+  });
+  await expect(page.getByRole("alert").filter({ hasText: "The daily analysis limit is reached." })).toBeVisible();
+});
+
+test("every filter control is reachable at a short viewport", async ({ page }: { page: Page }) => {
+  await page.setViewportSize({ width: 1440, height: 700 });
+  await mockApi(page);
+  await page.goto("/");
+  await page.getByLabel("Rail buffer").scrollIntoViewIfNeeded();
+  await expect(page.getByLabel("Rail buffer")).toBeInViewport();
+});
+
+test("the decision control stays visible in the areas table", async ({ page }: { page: Page }) => {
+  await run(page);
+  await settle(page);
+  const group = page.getByRole("radiogroup", { name: /Safety decision for Maple Ridge/ });
+  await group.scrollIntoViewIfNeeded();
+  await expect(group).toBeInViewport({ ratio: 1 });
+});

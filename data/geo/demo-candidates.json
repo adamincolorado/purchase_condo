@@ -1,0 +1,1477 @@
+{
+  "about": "Real residential coordinates near Painesville, OH (ZIP 44077) for FICTIONAL demo listings. Each point is 25 m to the side of the midpoint of a real residential street segment (Overture Maps). Nearest-feature distances were computed by the app's own engine on the bundled pack; only coordinates and distances are real.",
+  "generatedBy": "scripts/geo/demo_candidate_pool.py + scripts/geo/demo_candidates.mjs",
+  "overtureRelease": "2026-11-18.0",
+  "dataDate": "2026-11-07",
+  "attribution": "© OpenStreetMap contributors (ODbL) and Overture Maps Foundation",
+  "center": {
+    "lat": 41.7079,
+    "lng": -81.199
+  },
+  "searchRadiusFt": 3300,
+  "categories": {
+    "near_major_road": "motorway, trunk or primary road within 500 ft (not closer than 100 ft)",
+    "near_rail": "rail within 2,000 ft; motorway/trunk/primary farther than 600 ft",
+    "clear": "motorway/trunk/primary farther than 1,000 ft and rail farther than 2,600 ft"
+  },
+  "candidates": [
+    {
+      "id": "cand-01",
+      "category": "near_major_road",
+      "lat": 41.749087,
+      "lng": -81.214803,
+      "distanceMiles": 2.96,
+      "nearStreet": "Golfway Drive",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": "Lakeland Freeway",
+          "ref": "OH 2",
+          "distanceFt": 380,
+          "nearestPoint": {
+            "lat": 41.748302,
+            "lng": -81.213884
+          },
+          "osmId": "1442455715",
+          "detail": null
+        },
+        "primary": {
+          "kind": "primary",
+          "name": null,
+          "ref": null,
+          "distanceFt": 945,
+          "nearestPoint": {
+            "lat": 41.746556,
+            "lng": -81.214065
+          },
+          "osmId": null,
+          "detail": "ramp / link road"
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Fairport Nursery Road",
+          "ref": "OH 535",
+          "distanceFt": 856,
+          "nearestPoint": {
+            "lat": 41.746796,
+            "lng": -81.215479
+          },
+          "osmId": "75401115",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": null,
+        "ref": null,
+        "distanceFt": 2153,
+        "nearestPoint": {
+          "lat": 41.743977,
+          "lng": -81.21876
+        },
+        "osmId": "21373282",
+        "detail": "industrial line"
+      }
+    },
+    {
+      "id": "cand-02",
+      "category": "near_major_road",
+      "lat": 41.710997,
+      "lng": -81.263782,
+      "distanceMiles": 3.35,
+      "nearStreet": "Orchard Grove Avenue",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": "State Route 44",
+          "ref": "OH 44",
+          "distanceFt": 1401,
+          "nearestPoint": {
+            "lat": 41.708186,
+            "lng": -81.267286
+          },
+          "osmId": "113564443",
+          "detail": null
+        },
+        "primary": {
+          "kind": "primary",
+          "name": "Mentor Avenue",
+          "ref": "US 20",
+          "distanceFt": 171,
+          "nearestPoint": {
+            "lat": 41.710677,
+            "lng": -81.263321
+          },
+          "osmId": "486785632",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": "Lake Erie District",
+        "ref": null,
+        "distanceFt": 1076,
+        "nearestPoint": {
+          "lat": 41.708243,
+          "lng": -81.26237
+        },
+        "osmId": "1072408236",
+        "detail": "main line, Norfolk Southern Railway"
+      }
+    },
+    {
+      "id": "cand-03",
+      "category": "near_major_road",
+      "lat": 41.674851,
+      "lng": -81.249105,
+      "distanceMiles": 3.45,
+      "nearStreet": "Lochness Drive",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": "State Route 44",
+          "ref": "OH 44",
+          "distanceFt": 236,
+          "nearestPoint": {
+            "lat": 41.674571,
+            "lng": -81.249886
+          },
+          "osmId": "683127426",
+          "detail": null
+        },
+        "trunk": {
+          "kind": "trunk",
+          "name": "State Route 44",
+          "ref": "OH 44",
+          "distanceFt": 1341,
+          "nearestPoint": {
+            "lat": 41.67133,
+            "lng": -81.247694
+          },
+          "osmId": "75410411",
+          "detail": null
+        },
+        "primary": {
+          "kind": "primary",
+          "name": "State Route 44",
+          "ref": "OH 44",
+          "distanceFt": 2336,
+          "nearestPoint": {
+            "lat": 41.668867,
+            "lng": -81.24605
+          },
+          "osmId": "844084094",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Auburn Road",
+          "ref": null,
+          "distanceFt": 2150,
+          "nearestPoint": {
+            "lat": 41.670438,
+            "lng": -81.243876
+          },
+          "osmId": "114039212",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-04",
+      "category": "near_major_road",
+      "lat": 41.732061,
+      "lng": -81.261541,
+      "distanceMiles": 3.63,
+      "nearStreet": "Skinner Avenue",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": null,
+          "ref": null,
+          "distanceFt": 558,
+          "nearestPoint": {
+            "lat": 41.730943,
+            "lng": -81.260143
+          },
+          "osmId": "21370858",
+          "detail": "ramp / link road"
+        },
+        "primary": {
+          "kind": "primary",
+          "name": "Richmond Street",
+          "ref": "OH 283",
+          "distanceFt": 445,
+          "nearestPoint": {
+            "lat": 41.730862,
+            "lng": -81.261848
+          },
+          "osmId": "327029411",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Richmond Street",
+          "ref": "OH 535",
+          "distanceFt": 329,
+          "nearestPoint": {
+            "lat": 41.73147,
+            "lng": -81.262454
+          },
+          "osmId": "327029422",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": null,
+        "ref": null,
+        "distanceFt": 789,
+        "nearestPoint": {
+          "lat": 41.730301,
+          "lng": -81.263224
+        },
+        "osmId": "21373300",
+        "detail": "spur, Grand River Railway"
+      }
+    },
+    {
+      "id": "cand-05",
+      "category": "near_major_road",
+      "lat": 41.734901,
+      "lng": -81.279967,
+      "distanceMiles": 4.57,
+      "nearStreet": "Meigs Avenue",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "Singer Avenue",
+          "ref": "OH 283",
+          "distanceFt": 489,
+          "nearestPoint": {
+            "lat": 41.735871,
+            "lng": -81.281206
+          },
+          "osmId": "21374410",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Fairport Road",
+          "ref": "OH 535",
+          "distanceFt": 3299,
+          "nearestPoint": {
+            "lat": 41.73781,
+            "lng": -81.268491
+          },
+          "osmId": "1072805228",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": null,
+        "ref": null,
+        "distanceFt": 1475,
+        "nearestPoint": {
+          "lat": 41.737076,
+          "lng": -81.2754
+        },
+        "osmId": "21373300",
+        "detail": "spur, Grand River Railway"
+      }
+    },
+    {
+      "id": "cand-06",
+      "category": "near_major_road",
+      "lat": 41.640901,
+      "lng": -81.242301,
+      "distanceMiles": 5.14,
+      "nearStreet": "Colburn Road",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "State Route 44",
+          "ref": "OH 44",
+          "distanceFt": 214,
+          "nearestPoint": {
+            "lat": 41.640983,
+            "lng": -81.241525
+          },
+          "osmId": "708237513",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-07",
+      "category": "near_major_road",
+      "lat": 41.746008,
+      "lng": -81.082302,
+      "distanceMiles": 6.57,
+      "nearStreet": "Old River Road",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": null,
+          "ref": "I 90",
+          "distanceFt": 198,
+          "nearestPoint": {
+            "lat": 41.745528,
+            "lng": -81.081965
+          },
+          "osmId": "843805453",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-08",
+      "category": "near_major_road",
+      "lat": 41.620339,
+      "lng": -81.4388,
+      "distanceMiles": 13.78,
+      "nearStreet": "South Turtle Trail",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "S.O.M. Center Road",
+          "ref": "OH 91",
+          "distanceFt": 299,
+          "nearestPoint": {
+            "lat": 41.620327,
+            "lng": -81.439896
+          },
+          "osmId": "1520261203",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": "Lake Erie District",
+        "ref": null,
+        "distanceFt": 3194,
+        "nearestPoint": {
+          "lat": 41.627576,
+          "lng": -81.445395
+        },
+        "osmId": "82759462",
+        "detail": "main line, Norfolk Southern Railway"
+      }
+    },
+    {
+      "id": "cand-09",
+      "category": "near_rail",
+      "lat": 41.727647,
+      "lng": -81.189646,
+      "distanceMiles": 1.45,
+      "nearStreet": "Murray Drive",
+      "roads": {
+        "secondary": {
+          "kind": "secondary",
+          "name": "Riverside Drive",
+          "ref": "OH 84",
+          "distanceFt": 815,
+          "nearestPoint": {
+            "lat": 41.72623,
+            "lng": -81.18733
+          },
+          "osmId": "113738233",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": "Lake Erie District",
+        "ref": null,
+        "distanceFt": 1027,
+        "nearestPoint": {
+          "lat": 41.729994,
+          "lng": -81.191733
+        },
+        "osmId": "812521417",
+        "detail": "main line, Norfolk Southern Railway"
+      }
+    },
+    {
+      "id": "cand-10",
+      "category": "near_rail",
+      "lat": 41.732884,
+      "lng": -81.195552,
+      "distanceMiles": 1.74,
+      "nearStreet": "Trotter Lane",
+      "roads": {
+        "secondary": {
+          "kind": "secondary",
+          "name": "Riverside Drive",
+          "ref": "OH 84",
+          "distanceFt": 3284,
+          "nearestPoint": {
+            "lat": 41.726492,
+            "lng": -81.187057
+          },
+          "osmId": "113738233",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": "Lake Erie District",
+        "ref": null,
+        "distanceFt": 1454,
+        "nearestPoint": {
+          "lat": 41.729564,
+          "lng": -81.192599
+        },
+        "osmId": "812521417",
+        "detail": "main line, Norfolk Southern Railway"
+      }
+    },
+    {
+      "id": "cand-11",
+      "category": "near_rail",
+      "lat": 41.713319,
+      "lng": -81.238654,
+      "distanceMiles": 2.08,
+      "nearStreet": "Stockwell Street",
+      "roads": {
+        "secondary": {
+          "kind": "secondary",
+          "name": "South State Street",
+          "ref": "OH 84; OH 86",
+          "distanceFt": 1731,
+          "nearestPoint": {
+            "lat": 41.715203,
+            "lng": -81.232819
+          },
+          "osmId": "113738217",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": "Lake Erie District",
+        "ref": null,
+        "distanceFt": 577,
+        "nearestPoint": {
+          "lat": 41.714795,
+          "lng": -81.239416
+        },
+        "osmId": "75410480",
+        "detail": "main line, Norfolk Southern Railway"
+      }
+    },
+    {
+      "id": "cand-12",
+      "category": "near_rail",
+      "lat": 41.745212,
+      "lng": -81.207186,
+      "distanceMiles": 2.61,
+      "nearStreet": "Arbor Lane",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": "Lakeland Freeway",
+          "ref": "OH 2",
+          "distanceFt": 1999,
+          "nearestPoint": {
+            "lat": 41.749296,
+            "lng": -81.212084
+          },
+          "osmId": "1061646356",
+          "detail": null
+        },
+        "primary": {
+          "kind": "primary",
+          "name": "North Ridge Road",
+          "ref": "US 20",
+          "distanceFt": 1331,
+          "nearestPoint": {
+            "lat": 41.74808,
+            "lng": -81.210206
+          },
+          "osmId": "1072805227",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Fairport Nursery Road",
+          "ref": "OH 535",
+          "distanceFt": 1821,
+          "nearestPoint": {
+            "lat": 41.746486,
+            "lng": -81.213655
+          },
+          "osmId": "21371624",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": "CSX Erie West Subdivision",
+        "ref": null,
+        "distanceFt": 553,
+        "nearestPoint": {
+          "lat": 41.743748,
+          "lng": -81.206666
+        },
+        "osmId": "452718860",
+        "detail": "main line, CSX Transportation"
+      }
+    },
+    {
+      "id": "cand-13",
+      "category": "near_rail",
+      "lat": 41.736762,
+      "lng": -81.242159,
+      "distanceMiles": 2.99,
+      "nearStreet": "Elm Street",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": "Lakeland Freeway",
+          "ref": "OH 2",
+          "distanceFt": 968,
+          "nearestPoint": {
+            "lat": 41.739393,
+            "lng": -81.242615
+          },
+          "osmId": "75401249",
+          "detail": null
+        },
+        "primary": {
+          "kind": "primary",
+          "name": "East Erie Street",
+          "ref": "US 20",
+          "distanceFt": 968,
+          "nearestPoint": {
+            "lat": 41.734731,
+            "lng": -81.23987
+          },
+          "osmId": "21379203",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "North State Street",
+          "ref": "OH 86",
+          "distanceFt": 2752,
+          "nearestPoint": {
+            "lat": 41.729281,
+            "lng": -81.243449
+          },
+          "osmId": "21373957",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": "CSX Erie West Subdivision",
+        "ref": null,
+        "distanceFt": 658,
+        "nearestPoint": {
+          "lat": 41.735327,
+          "lng": -81.240698
+        },
+        "osmId": "452718854",
+        "detail": "main line, CSX Transportation"
+      }
+    },
+    {
+      "id": "cand-14",
+      "category": "near_rail",
+      "lat": 41.730702,
+      "lng": -81.274497,
+      "distanceMiles": 4.2,
+      "nearStreet": "Meadowlark Road",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": "Lakeland Freeway",
+          "ref": "OH 2",
+          "distanceFt": 2171,
+          "nearestPoint": {
+            "lat": 41.725092,
+            "lng": -81.271839
+          },
+          "osmId": "21374776",
+          "detail": null
+        },
+        "primary": {
+          "kind": "primary",
+          "name": "Richmond Road",
+          "ref": "OH 283",
+          "distanceFt": 1254,
+          "nearestPoint": {
+            "lat": 41.733722,
+            "lng": -81.272295
+          },
+          "osmId": "327029412",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Richmond Street",
+          "ref": "OH 535",
+          "distanceFt": 2883,
+          "nearestPoint": {
+            "lat": 41.735454,
+            "lng": -81.266034
+          },
+          "osmId": "75401262",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": null,
+        "ref": null,
+        "distanceFt": 1615,
+        "nearestPoint": {
+          "lat": 41.734532,
+          "lng": -81.271523
+        },
+        "osmId": "21373300",
+        "detail": "spur, Grand River Railway"
+      }
+    },
+    {
+      "id": "cand-15",
+      "category": "near_rail",
+      "lat": 41.769672,
+      "lng": -81.217418,
+      "distanceMiles": 4.37,
+      "nearStreet": "Lake Road",
+      "roads": {},
+      "rail": {
+        "kind": "rail",
+        "name": "Rayon Branch",
+        "ref": null,
+        "distanceFt": 1871,
+        "nearestPoint": {
+          "lat": 41.766454,
+          "lng": -81.212062
+        },
+        "osmId": "21373577",
+        "detail": "spur"
+      }
+    },
+    {
+      "id": "cand-16",
+      "category": "near_rail",
+      "lat": 41.754325,
+      "lng": -81.13075,
+      "distanceMiles": 4.76,
+      "nearStreet": "Oak Avenue",
+      "roads": {
+        "secondary": {
+          "kind": "secondary",
+          "name": "South Ridge Road",
+          "ref": "OH 84",
+          "distanceFt": 1020,
+          "nearestPoint": {
+            "lat": 41.751912,
+            "lng": -81.128859
+          },
+          "osmId": "21371947",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": "Lake Erie District",
+        "ref": null,
+        "distanceFt": 1459,
+        "nearestPoint": {
+          "lat": 41.75819,
+          "lng": -81.132124
+        },
+        "osmId": "849101203",
+        "detail": "main line, Norfolk Southern Railway"
+      }
+    },
+    {
+      "id": "cand-17",
+      "category": "near_rail",
+      "lat": 41.672245,
+      "lng": -81.338289,
+      "distanceMiles": 7.6,
+      "nearStreet": "Nowlen Street",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "Mentor Avenue",
+          "ref": "US 20",
+          "distanceFt": 1705,
+          "nearestPoint": {
+            "lat": 41.668551,
+            "lng": -81.334455
+          },
+          "osmId": "703822903",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Center Street",
+          "ref": "OH 615",
+          "distanceFt": 419,
+          "nearestPoint": {
+            "lat": 41.672265,
+            "lng": -81.339825
+          },
+          "osmId": "1095846874",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": "Lake Erie District",
+        "ref": null,
+        "distanceFt": 1606,
+        "nearestPoint": {
+          "lat": 41.675942,
+          "lng": -81.341488
+        },
+        "osmId": "452712416",
+        "detail": "siding, Norfolk Southern Railway"
+      }
+    },
+    {
+      "id": "cand-18",
+      "category": "near_rail",
+      "lat": 41.652085,
+      "lng": -81.427256,
+      "distanceMiles": 12.39,
+      "nearStreet": "Sandy Knoll Drive",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": "Lakeland Freeway",
+          "ref": "OH 2",
+          "distanceFt": 2749,
+          "nearestPoint": {
+            "lat": 41.646744,
+            "lng": -81.420142
+          },
+          "osmId": "1043663651",
+          "detail": null
+        },
+        "primary": {
+          "kind": "primary",
+          "name": "S.O.M. Center Road",
+          "ref": "OH 91",
+          "distanceFt": 2881,
+          "nearestPoint": {
+            "lat": 41.652396,
+            "lng": -81.437817
+          },
+          "osmId": "250253693",
+          "detail": null
+        }
+      },
+      "rail": {
+        "kind": "rail",
+        "name": null,
+        "ref": null,
+        "distanceFt": 317,
+        "nearestPoint": {
+          "lat": 41.651284,
+          "lng": -81.42771
+        },
+        "osmId": "82784291",
+        "detail": "spur"
+      }
+    },
+    {
+      "id": "cand-19",
+      "category": "clear",
+      "lat": 41.658273,
+      "lng": -81.233792,
+      "distanceMiles": 3.87,
+      "nearStreet": "Hunting Lake Drive",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "State Route 44",
+          "ref": "OH 44",
+          "distanceFt": 1733,
+          "nearestPoint": {
+            "lat": 41.658008,
+            "lng": -81.24014
+          },
+          "osmId": "977465783",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-20",
+      "category": "clear",
+      "lat": 41.653976,
+      "lng": -81.228745,
+      "distanceMiles": 4.03,
+      "nearStreet": "Viceroy",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "State Route 44",
+          "ref": "OH 44",
+          "distanceFt": 3205,
+          "nearestPoint": {
+            "lat": 41.655732,
+            "lng": -81.240266
+          },
+          "osmId": "977465776",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-21",
+      "category": "clear",
+      "lat": 41.677553,
+      "lng": -81.267451,
+      "distanceMiles": 4.11,
+      "nearStreet": "Bentley Place",
+      "roads": {
+        "secondary": {
+          "kind": "secondary",
+          "name": "Johnnycake Ridge Road",
+          "ref": "OH 84",
+          "distanceFt": 3149,
+          "nearestPoint": {
+            "lat": 41.683247,
+            "lng": -81.276136
+          },
+          "osmId": "653946379",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-22",
+      "category": "clear",
+      "lat": 41.645947,
+      "lng": -81.227903,
+      "distanceMiles": 4.53,
+      "nearStreet": "Chandler Court",
+      "roads": {},
+      "rail": null
+    },
+    {
+      "id": "cand-23",
+      "category": "clear",
+      "lat": 41.688933,
+      "lng": -81.283241,
+      "distanceMiles": 4.54,
+      "nearStreet": "Nantucket Circle",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "Mentor Avenue",
+          "ref": "US 20",
+          "distanceFt": 1239,
+          "nearestPoint": {
+            "lat": 41.690958,
+            "lng": -81.28689
+          },
+          "osmId": "977667811",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Johnnycake Ridge Road",
+          "ref": "OH 84",
+          "distanceFt": 2807,
+          "nearestPoint": {
+            "lat": 41.681821,
+            "lng": -81.279313
+          },
+          "osmId": "653946379",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-24",
+      "category": "clear",
+      "lat": 41.6699,
+      "lng": -81.281986,
+      "distanceMiles": 5.02,
+      "nearStreet": "Dawn Place",
+      "roads": {
+        "secondary": {
+          "kind": "secondary",
+          "name": "Johnnycake Ridge Road",
+          "ref": "OH 84",
+          "distanceFt": 893,
+          "nearestPoint": {
+            "lat": 41.671911,
+            "lng": -81.28385
+          },
+          "osmId": "21378168",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-25",
+      "category": "clear",
+      "lat": 41.662755,
+      "lng": -81.282873,
+      "distanceMiles": 5.33,
+      "nearStreet": "Oakridge Drive",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": null,
+          "ref": "I 90",
+          "distanceFt": 2532,
+          "nearestPoint": {
+            "lat": 41.656807,
+            "lng": -81.278085
+          },
+          "osmId": "1174955943",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Johnnycake Ridge Road",
+          "ref": "OH 84",
+          "distanceFt": 2885,
+          "nearestPoint": {
+            "lat": 41.669199,
+            "lng": -81.289012
+          },
+          "osmId": "21378168",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-26",
+      "category": "clear",
+      "lat": 41.660051,
+      "lng": -81.296564,
+      "distanceMiles": 6.02,
+      "nearStreet": "Snowberry Court",
+      "roads": {
+        "secondary": {
+          "kind": "secondary",
+          "name": "Johnnycake Ridge Road",
+          "ref": "OH 84",
+          "distanceFt": 1554,
+          "nearestPoint": {
+            "lat": 41.663572,
+            "lng": -81.299773
+          },
+          "osmId": "21378169",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-27",
+      "category": "clear",
+      "lat": 41.655401,
+      "lng": -81.292985,
+      "distanceMiles": 6.06,
+      "nearStreet": "Pleasantview Trail",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": null,
+          "ref": "I 90",
+          "distanceFt": 1612,
+          "nearestPoint": {
+            "lat": 41.651475,
+            "lng": -81.290272
+          },
+          "osmId": "75410362",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-28",
+      "category": "clear",
+      "lat": 41.740915,
+      "lng": -81.317362,
+      "distanceMiles": 6.52,
+      "nearStreet": "Glen Lodge Road",
+      "roads": {},
+      "rail": null
+    },
+    {
+      "id": "cand-29",
+      "category": "clear",
+      "lat": 41.700306,
+      "lng": -81.326511,
+      "distanceMiles": 6.6,
+      "nearStreet": "Applewood Court",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": "Lakeland Freeway",
+          "ref": "OH 2",
+          "distanceFt": 1795,
+          "nearestPoint": {
+            "lat": 41.697235,
+            "lng": -81.32136
+          },
+          "osmId": "218258434",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-30",
+      "category": "clear",
+      "lat": 41.611285,
+      "lng": -81.135576,
+      "distanceMiles": 7.44,
+      "nearStreet": "Gratham Lane",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "Grand Army of the Republic Highway",
+          "ref": "US 6",
+          "distanceFt": 1585,
+          "nearestPoint": {
+            "lat": 41.60694,
+            "lng": -81.135516
+          },
+          "osmId": "113836334",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Rock Creek Road",
+          "ref": "OH 166",
+          "distanceFt": 440,
+          "nearestPoint": {
+            "lat": 41.612094,
+            "lng": -81.136771
+          },
+          "osmId": "18962288",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-31",
+      "category": "clear",
+      "lat": 41.700091,
+      "lng": -81.34302,
+      "distanceMiles": 7.45,
+      "nearStreet": "Glenwood Drive",
+      "roads": {
+        "secondary": {
+          "kind": "secondary",
+          "name": "Munson Road",
+          "ref": "OH 615",
+          "distanceFt": 539,
+          "nearestPoint": {
+            "lat": 41.701217,
+            "lng": -81.341737
+          },
+          "osmId": "757111031",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-32",
+      "category": "clear",
+      "lat": 41.663043,
+      "lng": -81.336818,
+      "distanceMiles": 7.76,
+      "nearStreet": "Forestview Avenue",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "Mentor Avenue",
+          "ref": "US 20",
+          "distanceFt": 1464,
+          "nearestPoint": {
+            "lat": 41.666805,
+            "lng": -81.338688
+          },
+          "osmId": "1189533479",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Center Street",
+          "ref": "OH 615",
+          "distanceFt": 874,
+          "nearestPoint": {
+            "lat": 41.66311,
+            "lng": -81.340023
+          },
+          "osmId": "91462562",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-33",
+      "category": "clear",
+      "lat": 41.704425,
+      "lng": -81.354176,
+      "distanceMiles": 8.01,
+      "nearStreet": "Meldon Drive",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "Lake Shore Boulevard",
+          "ref": "OH 283",
+          "distanceFt": 1956,
+          "nearestPoint": {
+            "lat": 41.705083,
+            "lng": -81.361303
+          },
+          "osmId": "654088942",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Munson Road",
+          "ref": "OH 615",
+          "distanceFt": 229,
+          "nearestPoint": {
+            "lat": 41.705054,
+            "lng": -81.354176
+          },
+          "osmId": "757111031",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-34",
+      "category": "clear",
+      "lat": 41.615896,
+      "lng": -81.102849,
+      "distanceMiles": 8.06,
+      "nearStreet": "Steelhead Run",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "Grand Army of the Republic Highway",
+          "ref": "US 6",
+          "distanceFt": 3153,
+          "nearestPoint": {
+            "lat": 41.607254,
+            "lng": -81.10266
+          },
+          "osmId": "113836334",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-35",
+      "category": "clear",
+      "lat": 41.699877,
+      "lng": -81.355517,
+      "distanceMiles": 8.09,
+      "nearStreet": "Tina Drive",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "Lake Shore Boulevard",
+          "ref": "OH 283",
+          "distanceFt": 2468,
+          "nearestPoint": {
+            "lat": 41.705083,
+            "lng": -81.361303
+          },
+          "osmId": "654088942",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Munson Road",
+          "ref": "OH 615",
+          "distanceFt": 1890,
+          "nearestPoint": {
+            "lat": 41.705057,
+            "lng": -81.355485
+          },
+          "osmId": "1393997578",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-36",
+      "category": "clear",
+      "lat": 41.691028,
+      "lng": -81.358906,
+      "distanceMiles": 8.33,
+      "nearStreet": "North Durham Court",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": "Lakeland Freeway",
+          "ref": "OH 2",
+          "distanceFt": 3130,
+          "nearestPoint": {
+            "lat": 41.683528,
+            "lng": -81.353326
+          },
+          "osmId": "43649460",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-37",
+      "category": "clear",
+      "lat": 41.694261,
+      "lng": -81.36984,
+      "distanceMiles": 8.86,
+      "nearStreet": "Inland Shores Drive",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "Lake Shore Boulevard",
+          "ref": "OH 283",
+          "distanceFt": 2758,
+          "nearestPoint": {
+            "lat": 41.701629,
+            "lng": -81.372108
+          },
+          "osmId": "525929929",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Reynolds Road",
+          "ref": "OH 306",
+          "distanceFt": 2157,
+          "nearestPoint": {
+            "lat": 41.694377,
+            "lng": -81.377756
+          },
+          "osmId": "746580119",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-38",
+      "category": "clear",
+      "lat": 41.639711,
+      "lng": -81.34499,
+      "distanceMiles": 8.89,
+      "nearStreet": "Kingwood Drive South",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": null,
+          "ref": null,
+          "distanceFt": 1979,
+          "nearestPoint": {
+            "lat": 41.645103,
+            "lng": -81.345776
+          },
+          "osmId": "37053285",
+          "detail": "ramp / link road"
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Center Street",
+          "ref": "OH 615",
+          "distanceFt": 972,
+          "nearestPoint": {
+            "lat": 41.639775,
+            "lng": -81.341425
+          },
+          "osmId": "82796280",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-39",
+      "category": "clear",
+      "lat": 41.594812,
+      "lng": -81.10104,
+      "distanceMiles": 9.31,
+      "nearStreet": "Kile Road",
+      "roads": {},
+      "rail": null
+    },
+    {
+      "id": "cand-40",
+      "category": "clear",
+      "lat": 41.688692,
+      "lng": -81.378662,
+      "distanceMiles": 9.36,
+      "nearStreet": "Olde Farm Lane",
+      "roads": {
+        "secondary": {
+          "kind": "secondary",
+          "name": "Reynolds Road",
+          "ref": "OH 306",
+          "distanceFt": 199,
+          "nearestPoint": {
+            "lat": 41.688681,
+            "lng": -81.377931
+          },
+          "osmId": "996472201",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-41",
+      "category": "clear",
+      "lat": 41.579962,
+      "lng": -81.272949,
+      "distanceMiles": 9.63,
+      "nearStreet": "Cottage Hill Lane",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "Chardon Road",
+          "ref": "US 6",
+          "distanceFt": 1499,
+          "nearestPoint": {
+            "lat": 41.583492,
+            "lng": -81.275761
+          },
+          "osmId": "21371137",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-42",
+      "category": "clear",
+      "lat": 41.645482,
+      "lng": -81.368513,
+      "distanceMiles": 9.75,
+      "nearStreet": "Silver Beech Lane",
+      "roads": {
+        "motorway": {
+          "kind": "motorway",
+          "name": null,
+          "ref": "I 90",
+          "distanceFt": 1072,
+          "nearestPoint": {
+            "lat": 41.642653,
+            "lng": -81.367448
+          },
+          "osmId": "1046418776",
+          "detail": null
+        },
+        "primary": {
+          "kind": "primary",
+          "name": "Broadmoor Road",
+          "ref": "OH 306",
+          "distanceFt": 1969,
+          "nearestPoint": {
+            "lat": 41.64544,
+            "lng": -81.375737
+          },
+          "osmId": "998046414",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "Johnnycake Ridge Road",
+          "ref": "OH 84",
+          "distanceFt": 1094,
+          "nearestPoint": {
+            "lat": 41.647769,
+            "lng": -81.371111
+          },
+          "osmId": "1427102546",
+          "detail": null
+        }
+      },
+      "rail": null
+    },
+    {
+      "id": "cand-43",
+      "category": "clear",
+      "lat": 41.595464,
+      "lng": -81.37326,
+      "distanceMiles": 11.89,
+      "nearStreet": "Orchard Drive",
+      "roads": {},
+      "rail": null
+    },
+    {
+      "id": "cand-44",
+      "category": "clear",
+      "lat": 41.539396,
+      "lng": -81.262246,
+      "distanceMiles": 12.09,
+      "nearStreet": "Arborwood Way",
+      "roads": {},
+      "rail": null
+    },
+    {
+      "id": "cand-45",
+      "category": "clear",
+      "lat": 41.730283,
+      "lng": -80.946322,
+      "distanceMiles": 13.12,
+      "nearStreet": "Cork Cold Springs Road",
+      "roads": {
+        "primary": {
+          "kind": "primary",
+          "name": "State Route 534",
+          "ref": "OH 534",
+          "distanceFt": 1652,
+          "nearestPoint": {
+            "lat": 41.730474,
+            "lng": -80.952384
+          },
+          "osmId": "18961471",
+          "detail": null
+        },
+        "secondary": {
+          "kind": "secondary",
+          "name": "State Route 534",
+          "ref": "OH 534",
+          "distanceFt": 1651,
+          "nearestPoint": {
+            "lat": 41.730296,
+            "lng": -80.952385
+          },
+          "osmId": "18960750",
+          "detail": null
+        }
+      },
+      "rail": null
+    }
+  ]
+}

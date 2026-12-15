@@ -1,0 +1,130 @@
+/**
+ * The per-property AI analysis: one request carrying the listing fact sheet
+ * and its photos, answered with a schema-constrained JSON analysis.
+ *
+ * Server-only.
+ */
+import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+import {
+  addUsage,
+  assertCompleted,
+  type BetaContentBlockParam,
+  defaultRunner,
+  emptyUsage,
+  type MessageRunner,
+  messageText,
+  runWithFallbacks,
+  toAnalysisUsage,
+  toApiError,
+} from "../ai/client";
+import { ApiError } from "../api/server";
+import { type Effort, getConfig } from "../config";
+import type { AnalysisInput } from "../modules";
+import type { PropertyAnalysis } from "../types";
+import { type PreparedPhoto, preparePhotos } from "./photos";
+import { ANALYSIS_PROMPT_VERSION, ANALYSIS_REQUEST, ANALYSIS_SYSTEM, buildFactSheet } from "./prompt";
+import { InvalidAnalysisError, modelAnalysisSchema, normalizeAnalysis } from "./schema";
+
+/** Room for the model's reasoning plus the analysis itself. */
+const MAX_OUTPUT_TOKENS = 32_000;
+/** Leaves time for photo downloads inside a 300 s function. */
+const MODEL_TIMEOUT_MS = 225_000;
+
+export interface AnalyzeDeps {
+  run?: MessageRunner;
+  /** Replaces the photo downloader in tests. */
+  loadPhotos?: typeof preparePhotos;
+  now?: () => Date;
+  model?: string;
+  effort?: Effort;
+}
+
+/** The user turn: fact sheet, then each photo preceded by its number, then the ask. */
+export function buildUserContent(factSheet: string, photos: readonly PreparedPhoto[]): BetaContentBlockParam[] {
+  const content: BetaContentBlockParam[] = [{ type: "text", text: factSheet }];
+  photos.forEach((photo, index) => {
+    content.push({ type: "text", text: `Photo ${index + 1}:` });
+    content.push({ type: "image", source: { type: "base64", media_type: photo.mediaType, data: photo.data } });
+  });
+  content.push({ type: "text", text: ANALYSIS_REQUEST });
+  return content;
+}
+
+export async function analyzeWithClaude(input: AnalysisInput, deps: AnalyzeDeps = {}): Promise<PropertyAnalysis> {
+  const config = getConfig();
+  const run = deps.run ?? defaultRunner;
+  const model = deps.model ?? config.analysisModel;
+  const effort = deps.effort ?? config.analysisEffort;
+  const now = deps.now ? deps.now() : new Date();
+  const { listing } = input.item;
+  const what = "analyze this listing";
+
+  try {
+    const batch = await (deps.loadPhotos ?? preparePhotos)(listing.photos, { listingId: listing.id });
+    const factSheet = buildFactSheet(
+      input,
+      {
+        sent: batch.photos.length,
+        total: Math.max(listing.photoCount, listing.photos.length),
+        largestEdgePx:
+          batch.photos.length > 0 ? Math.max(...batch.photos.map((photo) => Math.max(photo.width, photo.height))) : null,
+      },
+      now.toISOString().slice(0, 10),
+    );
+
+    const message = await runWithFallbacks(
+      run,
+      {
+        model,
+        max_tokens: MAX_OUTPUT_TOKENS,
+        output_config: {
+          effort,
+          format: { type: "json_schema", schema: betaZodOutputFormat(modelAnalysisSchema).schema },
+        },
+        system: ANALYSIS_SYSTEM,
+        messages: [{ role: "user", content: buildUserContent(factSheet, batch.photos) }],
+      },
+      { timeoutMs: MODEL_TIMEOUT_MS },
+    );
+    assertCompleted(message, what);
+
+    let raw: unknown;
+    try {
+      raw = JSON.parse(messageText(message));
+    } catch {
+      throw new ApiError("ai_error", "The AI model returned an unreadable analysis. Try again.");
+    }
+    const parsed = modelAnalysisSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ApiError("ai_error", "The AI model returned an incomplete analysis. Try again.");
+    }
+
+    let result;
+    try {
+      result = normalizeAnalysis(parsed.data, batch.photos.length);
+    } catch (error) {
+      if (error instanceof InvalidAnalysisError) {
+        throw new ApiError("ai_error", `The AI model returned an unusable analysis (${error.message}). Try again.`);
+      }
+      throw error;
+    }
+
+    // `message.model` differs from the requested model when a refusal fallback served the request.
+    const servedBy = message.model || model;
+    return {
+      listingId: listing.id,
+      fingerprint: input.item.fingerprint,
+      listing,
+      result,
+      photoUrls: batch.photos.map((photo) => photo.url),
+      model: servedBy,
+      effort,
+      promptVersion: ANALYSIS_PROMPT_VERSION,
+      usage: toAnalysisUsage(servedBy, addUsage(emptyUsage(), message)),
+      analyzedAt: now.toISOString(),
+      method: "claude",
+    };
+  } catch (error) {
+    throw toApiError(error, what);
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "overtureRelease": "2026-11-18.0",
+  "osmSnapshot": "2026-11-07",
+  "osmTags": {
+    "url": "https://osm-pds.s3.amazonaws.com/planet/planet-latest.orc",
+    "lastModified": "Fri, 04 Dec 2026 05:59:54 GMT",
+    "waysRequested": 2235,
+    "waysFound": 2235
+  },
+  "center": {
+    "lat": 41.7079,
+    "lng": -81.199
+  },
+  "radiusMiles": 30.0,
+  "features": {
+    "motorway": 2166,
+    "trunk": 135,
+    "primary": 5659,
+    "secondary": 4301,
+    "rail": 2236
+  },
+  "links": {
+    "motorway": 882,
+    "trunk": 3,
+    "primary": 112,
+    "secondary": 67
+  },
+  "railByType": {
+    "rail": 2077,
+    "light_rail": 159
+  },
+  "railWithOsmTags": 2236,
+  "vertices": 56698,
+  "droppedOutOfService": {},
+  "droppedByOsmLifecycle": 0,
+  "skippedRailClassesInBbox": {
+    "unknown": 401,
+    "subway": 138
+  },
+  "jsonBytes": 991089,
+  "gzipBytes": 323052
+}

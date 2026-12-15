@@ -1,0 +1,63 @@
+import { connection } from "next/server";
+import type { StatusResponse } from "@/lib/api/contracts";
+import { ok, route } from "@/lib/api/server";
+import { getConfig, hasAi } from "@/lib/config";
+import { DEFAULT_FILTERS, DEFAULT_SEARCH } from "@/lib/defaults";
+import { getGeoCoverage } from "@/lib/geo";
+import { getProviderInfo } from "@/lib/listings";
+import { getStore } from "@/lib/store";
+
+const status = route("status", async () => {
+  const config = getConfig();
+  const provider = getProviderInfo();
+  const store = getStore();
+  const aiConfigured = hasAi(config);
+  const warnings: string[] = [];
+
+  // Demo mode itself is not a warning: `provider.isDemo` tells the page, which labels it.
+  if (config.listingsProvider === "realtor" && !config.rapidApiKey) {
+    warnings.push("LISTINGS_PROVIDER is set to realtor but RAPIDAPI_KEY is missing, so searches will fail. Add the key or remove LISTINGS_PROVIDER.");
+  }
+  if (!aiConfigured && !provider.isDemo) {
+    warnings.push(
+      "ANTHROPIC_API_KEY is not set: area safety cannot be researched and properties cannot be analyzed. Highway and rail filtering still work.",
+    );
+  }
+  if (!store.persistent && config.isVercel) {
+    warnings.push(
+      "No Redis store is connected, so finished analyses are only remembered by this browser and may be paid for again elsewhere. Add Upstash Redis from the Vercel Marketplace.",
+    );
+  }
+  if (!config.appPassword && config.isVercel && (aiConfigured || config.rapidApiKey)) {
+    warnings.push(
+      "This deployment has no APP_PASSWORD: anyone who finds the URL can run searches and analyses on your API keys. Set APP_PASSWORD to require a sign-in.",
+    );
+  }
+  const coverage = getGeoCoverage();
+  if (!coverage.bundled && !coverage.overpassEnabled) {
+    warnings.push("No map data source is available, so highway and rail distances cannot be checked.");
+  }
+
+  return ok<StatusResponse>({
+    provider: { id: provider.id, label: provider.label, isDemo: provider.isDemo },
+    ai: { configured: aiConfigured, model: config.analysisModel },
+    store: { kind: store.kind, persistent: store.persistent },
+    auth: { enabled: Boolean(config.appPassword) },
+    limits: {
+      maxPhotosPerListing: config.maxPhotosPerListing,
+      maxAnalysesPerRun: config.maxAnalysesPerRun,
+      analyzeConcurrency: config.analyzeConcurrency,
+    },
+    defaults: { search: DEFAULT_SEARCH, filters: DEFAULT_FILTERS },
+    warnings,
+  });
+});
+
+/** What is configured, plus setup problems worth showing. Never returns secrets. */
+export async function GET(): Promise<Response> {
+  // Configuration is read per request, never baked in at build time. This has
+  // to be awaited outside the error wrapper: during a build it is how Next
+  // learns the route is dynamic, and the wrapper would swallow that signal.
+  await connection();
+  return status();
+}
