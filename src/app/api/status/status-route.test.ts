@@ -120,6 +120,21 @@ describe("GET /api/status: warnings", () => {
     expect((await status()).body.warnings.some((w) => PASSWORD_WARNING.test(w))).toBe(false);
   });
 
+  it("warns when RAPIDAPI_HOST is not a RapidAPI host, naming the host used instead", async () => {
+    vi.stubEnv("RAPIDAPI_KEY", "key");
+    vi.stubEnv("RAPIDAPI_HOST", "listings.example.com");
+    const { body } = await status();
+    const warning = body.warnings.find((w) => /RAPIDAPI_HOST/.test(w));
+    expect(warning).toContain("listings.example.com");
+    expect(warning).toContain("realty-in-us.p.rapidapi.com");
+  });
+
+  it("does not warn about a usable RAPIDAPI_HOST", async () => {
+    vi.stubEnv("RAPIDAPI_KEY", "key");
+    vi.stubEnv("RAPIDAPI_HOST", "realty-in-us4.p.rapidapi.com");
+    expect((await status()).body.warnings.some((w) => /RAPIDAPI_HOST/.test(w))).toBe(false);
+  });
+
   it("warns when LISTINGS_PROVIDER=realtor has no RAPIDAPI_KEY", async () => {
     vi.stubEnv("LISTINGS_PROVIDER", "realtor");
     const { body } = await status();

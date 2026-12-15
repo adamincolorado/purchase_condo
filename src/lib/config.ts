@@ -35,6 +35,13 @@ export interface ServerConfig {
   safetyModel: string;
   safetyEffort: Effort;
   rapidApiKey: string | undefined;
+  /**
+   * RapidAPI gateway host of the listings API ("<listing>.p.rapidapi.com").
+   * A setting because marketplace listings get re-published under new names.
+   */
+  rapidApiHost: string;
+  /** What RAPIDAPI_HOST held when it was not usable (the default host is used instead). */
+  rapidApiHostRejected: string | undefined;
   /** Explicit provider choice; undefined = pick the first configured one. */
   listingsProvider: ProviderId | undefined;
   redisUrl: string | undefined;
@@ -69,8 +76,25 @@ const DEFAULT_OVERPASS_URLS = [
   "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ];
 
+/** The listing the request and response handling was written for. */
+export const DEFAULT_RAPIDAPI_HOST = "realty-in-us.p.rapidapi.com";
+
+/**
+ * RAPIDAPI_HOST, if it names a RapidAPI gateway host. Nothing else is
+ * accepted: the API key goes to this host, so a typo must not send it to
+ * some other site. A pasted "https://" prefix or trailing path is ignored.
+ */
+function rapidApiHost(): { host: string; rejected?: string } {
+  const raw = env("RAPIDAPI_HOST");
+  if (!raw) return { host: DEFAULT_RAPIDAPI_HOST };
+  const host = raw.toLowerCase().replace(/^https?:\/\//, "").replace(/[/?#].*$/, "");
+  if (/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.p\.rapidapi\.com$/.test(host)) return { host };
+  return { host: DEFAULT_RAPIDAPI_HOST, rejected: raw };
+}
+
 export function getConfig(): ServerConfig {
   const provider = env("LISTINGS_PROVIDER");
+  const listingsHost = rapidApiHost();
   const geoSource = env("GEO_SOURCE");
   const overpass = (env("OVERPASS_URLS") ?? "")
     .split(",")
@@ -83,6 +107,8 @@ export function getConfig(): ServerConfig {
     safetyModel: env("SAFETY_MODEL") ?? env("ANALYSIS_MODEL") ?? "claude-opus-5-5",
     safetyEffort: effortEnv("SAFETY_EFFORT", "medium"),
     rapidApiKey: env("RAPIDAPI_KEY"),
+    rapidApiHost: listingsHost.host,
+    rapidApiHostRejected: listingsHost.rejected,
     listingsProvider: provider === "realtor" || provider === "sample" ? provider : undefined,
     // The Upstash integration on Vercel injects the KV_* names; a store created
     // directly at Upstash uses the UPSTASH_* names. Accept both.

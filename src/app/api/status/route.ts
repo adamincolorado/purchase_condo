@@ -19,6 +19,11 @@ const status = route("status", async () => {
   if (config.listingsProvider === "realtor" && !config.rapidApiKey) {
     warnings.push("LISTINGS_PROVIDER is set to realtor but RAPIDAPI_KEY is missing, so searches will fail. Add the key or remove LISTINGS_PROVIDER.");
   }
+  if (config.rapidApiHostRejected) {
+    warnings.push(
+      `RAPIDAPI_HOST is set to "${config.rapidApiHostRejected.slice(0, 80)}", which is not a RapidAPI host (it must look like name.p.rapidapi.com). Listings are requested from ${config.rapidApiHost} instead.`,
+    );
+  }
   if (!aiConfigured && !provider.isDemo) {
     warnings.push(
       "ANTHROPIC_API_KEY is not set: area safety cannot be researched and properties cannot be analyzed. Highway and rail filtering still work.",

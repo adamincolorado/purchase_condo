@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getConfig, hasAi, hasPersistentRedis } from "./config";
+import { DEFAULT_RAPIDAPI_HOST, getConfig, hasAi, hasPersistentRedis } from "./config";
 
 const NAMES = [
-  "ANTHROPIC_API_KEY", "ANALYSIS_MODEL", "ANALYSIS_EFFORT", "SAFETY_MODEL", "SAFETY_EFFORT", "RAPIDAPI_KEY",
+  "ANTHROPIC_API_KEY", "ANALYSIS_MODEL", "ANALYSIS_EFFORT", "SAFETY_MODEL", "SAFETY_EFFORT", "RAPIDAPI_KEY", "RAPIDAPI_HOST",
   "LISTINGS_PROVIDER", "KV_REST_API_URL", "KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN",
   "APP_PASSWORD", "APP_SECRET", "OVERPASS_URLS", "GEO_SOURCE", "MAX_PHOTOS_PER_LISTING", "PHOTO_MAX_EDGE_PX",
   "MAX_ANALYSES_PER_RUN", "ANALYZE_CONCURRENCY", "SEARCH_CACHE_HOURS", "SAFETY_CACHE_DAYS", "HTTP_USER_AGENT", "VERCEL",
@@ -178,6 +178,54 @@ describe("Redis env name families", () => {
   it("requires both url and token", () => {
     process.env.KV_REST_API_URL = "https://kv.test";
     expect(hasPersistentRedis()).toBe(false);
+  });
+});
+
+describe("RAPIDAPI_HOST", () => {
+  it("defaults to the listing the app was written for", () => {
+    expect(getConfig()).toMatchObject({ rapidApiHost: DEFAULT_RAPIDAPI_HOST, rapidApiHostRejected: undefined });
+    expect(DEFAULT_RAPIDAPI_HOST).toMatch(/\.p\.rapidapi\.com$/);
+  });
+
+  it("accepts another RapidAPI gateway host", () => {
+    process.env.RAPIDAPI_HOST = "realty-in-us4.p.rapidapi.com";
+    expect(getConfig()).toMatchObject({ rapidApiHost: "realty-in-us4.p.rapidapi.com", rapidApiHostRejected: undefined });
+  });
+
+  it("forgives what a copy and paste adds: capitals, spaces, a scheme, a path", () => {
+    for (const pasted of [
+      "  Realty-In-US4.p.rapidapi.com ",
+      "https://realty-in-us4.p.rapidapi.com",
+      "https://realty-in-us4.p.rapidapi.com/properties/v3/list?x=1",
+      "realty-in-us4.p.rapidapi.com/",
+    ]) {
+      process.env.RAPIDAPI_HOST = pasted;
+      expect(getConfig(), pasted).toMatchObject({ rapidApiHost: "realty-in-us4.p.rapidapi.com", rapidApiHostRejected: undefined });
+    }
+  });
+
+  it("never sends the key anywhere but a RapidAPI gateway host", () => {
+    for (const bad of [
+      "example.com",
+      "rapidapi.com",
+      "realty-in-us4.rapidapi.com",
+      "realty-in-us4.p.rapidapi.com.example.com",
+      "example.com/realty-in-us4.p.rapidapi.com",
+      "example.com?x=.p.rapidapi.com",
+      "user@realty-in-us4.p.rapidapi.com",
+      "evil.com#.p.rapidapi.com",
+      "a.b.p.rapidapi.com",
+      "-bad.p.rapidapi.com",
+      ".p.rapidapi.com",
+      "realty in us4.p.rapidapi.com",
+      "realty-in-us4.p.rapidapi.com:8443",
+      "realty-in-us4",
+    ]) {
+      process.env.RAPIDAPI_HOST = bad;
+      const config = getConfig();
+      expect(config.rapidApiHost, bad).toBe(DEFAULT_RAPIDAPI_HOST);
+      expect(config.rapidApiHostRejected, bad).toBe(bad);
+    }
   });
 });
 

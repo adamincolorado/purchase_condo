@@ -8,12 +8,11 @@
  * parameters instead of failing the search.
  */
 import { ApiError } from "../../api/server";
+import { getConfig } from "../../config";
 import { errorMessage, fetchWithTimeout } from "../../util/async";
 import { at, describeKeys } from "../json";
 import { rejectionMessage } from "./parse";
 
-export const REALTOR_HOST = "realty-in-us.p.rapidapi.com";
-const BASE_URL = `https://${REALTOR_HOST}`;
 const TIMEOUT_MS = 25_000;
 const DEFAULT_RETRY_AFTER_SECONDS = 60;
 
@@ -52,12 +51,14 @@ function snippet(text: string): string {
 
 /** JSON body of one call. Throws ApiError, or RealtorRejectedError for a refused query. */
 export async function realtorFetch(apiKey: string, request: RealtorRequest): Promise<unknown> {
-  const url = new URL(request.path, BASE_URL);
+  // The listing lives at whichever RapidAPI host the deployment names (see RAPIDAPI_HOST).
+  const host = getConfig().rapidApiHost;
+  const url = new URL(request.path, `https://${host}`);
   for (const [k, v] of Object.entries(request.query ?? {})) url.searchParams.set(k, v);
 
   const headers: Record<string, string> = {
     "x-rapidapi-key": apiKey,
-    "x-rapidapi-host": REALTOR_HOST,
+    "x-rapidapi-host": host,
     accept: "application/json",
   };
   if (request.body !== undefined) headers["content-type"] = "application/json";
@@ -86,7 +87,15 @@ export async function realtorFetch(apiKey: string, request: RealtorRequest): Pro
     throw new ApiError(
       "not_configured",
       `The listings source refused the API key (HTTP ${response.status}). Check that RAPIDAPI_KEY is correct ` +
-        `and that this RapidAPI account is subscribed to the "Realty in US" API (a free Basic plan is enough).`,
+        `and that this RapidAPI account is subscribed to the "Realty in US" API at ${host} (a free Basic plan is enough).`,
+    );
+  }
+  if (response.status === 404 && /does not exist/i.test(text)) {
+    // RapidAPI's own answer for a path the listing does not have: the host names a different kind of API.
+    throw new ApiError(
+      "not_configured",
+      `The API at ${host} has no ${request.path} endpoint, so it is not one this app can read. ` +
+        `Set RAPIDAPI_HOST to the host of a "Realty in US" listing that offers properties/v3/list.`,
     );
   }
   if (response.status === 429) {

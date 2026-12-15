@@ -211,6 +211,48 @@ describe("realtor search: fallbacks", () => {
   });
 });
 
+describe("realtor search: which RapidAPI listing", () => {
+  it("asks the host named in RAPIDAPI_HOST, and tells RapidAPI so", async () => {
+    vi.stubEnv("RAPIDAPI_HOST", "realty-in-us4.p.rapidapi.com");
+    const { calls } = mockFetch((call) => json(searchBody(isSoldCall(call) ? [] : mixedRows())));
+    const result = await searchListings(DEFAULT_SEARCH);
+    expect(result.listings.length).toBeGreaterThan(0);
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(call.url.host).toBe("realty-in-us4.p.rapidapi.com");
+      expect(call.url.protocol).toBe("https:");
+      expect(call.headers["x-rapidapi-host"]).toBe("realty-in-us4.p.rapidapi.com");
+      expect(call.headers["x-rapidapi-key"]).toBe("secret-test-key");
+    }
+  });
+
+  it("keeps the key on the default host when RAPIDAPI_HOST is not a RapidAPI host", async () => {
+    vi.stubEnv("RAPIDAPI_HOST", "listings.example.com");
+    const { calls } = mockFetch((call) => json(searchBody(isSoldCall(call) ? [] : mixedRows())));
+    await searchListings(DEFAULT_SEARCH);
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call.url.host).toBe("realty-in-us.p.rapidapi.com");
+  });
+
+  it("says so when the API at that host does not have the search endpoint", async () => {
+    vi.stubEnv("RAPIDAPI_HOST", "some-other-api.p.rapidapi.com");
+    const { calls } = mockFetch(() => json({ message: "Endpoint '/properties/v3/list' does not exist" }, 404));
+    const error = await searchListings(DEFAULT_SEARCH).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "not_configured" });
+    const message = String((error as Error).message);
+    expect(message).toContain("some-other-api.p.rapidapi.com");
+    expect(message).toContain("/properties/v3/list");
+    expect(message).toMatch(/RAPIDAPI_HOST/);
+    // Not a query the API might accept in a simpler form: nothing else is tried.
+    expect(calls).toHaveLength(1);
+  });
+
+  it("treats any other 404 as trouble at the source", async () => {
+    mockFetch(() => json({ message: "Not Found" }, 404));
+    await expect(searchListings(DEFAULT_SEARCH)).rejects.toMatchObject({ code: "upstream_error" });
+  });
+});
+
 describe("realtor search: errors", () => {
   it("maps 401/403 to not_configured with a helpful message", async () => {
     mockFetch(() => json({ message: "You are not subscribed to this API." }, 403));
@@ -218,6 +260,8 @@ describe("realtor search: errors", () => {
     expect(error).toMatchObject({ code: "not_configured" });
     expect(String((error as Error).message)).toMatch(/RAPIDAPI_KEY/);
     expect(String((error as Error).message)).toMatch(/Realty in US/);
+    // Names the listing the key has to be subscribed to.
+    expect(String((error as Error).message)).toContain("realty-in-us.p.rapidapi.com");
   });
 
   it("maps 429 to rate_limited with Retry-After", async () => {
