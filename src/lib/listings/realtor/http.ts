@@ -8,7 +8,7 @@
  * parameters instead of failing the search.
  */
 import { ApiError } from "../../api/server";
-import { getConfig } from "../../config";
+import { DEFAULT_RAPIDAPI_HOST, getConfig } from "../../config";
 import { errorMessage, fetchWithTimeout } from "../../util/async";
 import { at, describeKeys } from "../json";
 import { rejectionMessage } from "./parse";
@@ -84,6 +84,17 @@ export async function realtorFetch(apiKey: string, request: RealtorRequest): Pro
   const text = await response.text();
 
   if (response.status === 401 || response.status === 403) {
+    // RapidAPI's own reply (seen live) when the account behind the key has no plan for this API:
+    // HTTP 403 {"message":"You are not subscribed to this API."}
+    if (/not subscribed/i.test(text)) {
+      const listing = host === DEFAULT_RAPIDAPI_HOST ? '"Realty in US" by Api Dojo' : "the listing RAPIDAPI_HOST names";
+      throw new ApiError(
+        "not_configured",
+        `RapidAPI says this account is not subscribed to the API at ${host} (HTTP ${response.status}). ` +
+          `On RapidAPI, open ${listing} and subscribe on its Pricing tab (the free Basic plan is enough), ` +
+          `and check that RAPIDAPI_KEY comes from the same RapidAPI account.`,
+      );
+    }
     throw new ApiError(
       "not_configured",
       `The listings source refused the API key (HTTP ${response.status}). Check that RAPIDAPI_KEY is correct ` +

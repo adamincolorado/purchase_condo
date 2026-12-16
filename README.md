@@ -7,7 +7,7 @@ Defaults: ZIP 44077, 10 miles, $150,000 to $250,000. All three can be changed in
 Two things to know before you start:
 
 - It runs in demo mode with no keys at all, on fictional listings. Try that first.
-- Nothing here has been run against the live external services yet. Read "What has not been verified yet" before you rely on a first real run.
+- The paid services (real listings and the Claude calls) have not been run for real yet; only the free lookups were checked live. Read "What has and has not been verified" before you rely on a first real run.
 
 ## What it does
 
@@ -47,7 +47,7 @@ Demo mode is on whenever `RAPIDAPI_KEY` is not set. You can also force it with `
 
 You need accounts at Vercel, RapidAPI, Anthropic, and (through Vercel) Upstash.
 
-1. **Get a RapidAPI key and pick the listing.** On RapidAPI, search for "Realty in US". The app was written for the listing by apidojo (host `realty-in-us.p.rapidapi.com`), but in December 2026 a search no longer showed it; it showed two re-published listings with the same name, `realty-in-us4` and `realty-in-us5`. Choose one that is healthy (high popularity, service level near 100%) and whose endpoint list includes `properties/v3/list`, `properties/v3/detail` and `properties/v3/get-photos`, which are the three calls the app makes. Subscribe to its free plan and copy your key. If its host is not `realty-in-us.p.rapidapi.com`, set `RAPIDAPI_HOST` to it (the listing's code samples show it as `x-rapidapi-host`, for example `realty-in-us4.p.rapidapi.com`). Check the plan's monthly request limit on its pricing tab: a search takes roughly one request per 200 listings, plus one for sold comparables, and analyzing a property can take one or two more (details and photos). The free tier is small. These numbers come from reading the code, not from a live run.
+1. **Get a RapidAPI key.** On RapidAPI, open the "Realty in US" API by Api Dojo (`rapidapi.com/apidojo/api/realty-in-us`, host `realty-in-us.p.rapidapi.com`), subscribe to its free Basic plan on the Pricing tab, and copy your key (shown as `X-RapidAPI-Key` in the code samples). Mind the name: a search for "realty in us" also lists other APIs with the same or a similar name (`realty-in-us4`, `realty-in-us5`, "Realty US", and several built on Zillow). The app was written for the Api Dojo one, and a key only works for the APIs its account is subscribed to: without the subscription RapidAPI answers "You are not subscribed to this API." Leave `RAPIDAPI_HOST` empty; it exists only for using another listing that offers the same three calls (`properties/v3/list`, `properties/v3/detail`, `properties/v3/get-photos`). Check the plan's monthly request limit on the Pricing tab: a search takes roughly one request per 200 listings, plus one for sold comparables, and analyzing a property can take one or two more (details and photos). The free tier is small. These numbers come from reading the code, not from a live run.
 2. **Get an Anthropic API key** from the Anthropic Console. It needs access to the model you configure (default `claude-opus-5-5`).
 3. **Push this project to a Git repository** and import it in Vercel. It is detected as a Next.js project; the default build settings are right.
 4. **Add environment variables** (Project Settings > Environment Variables): at minimum `RAPIDAPI_KEY`, `ANTHROPIC_API_KEY` and `APP_PASSWORD`. See the table below.
@@ -66,7 +66,7 @@ Set these in Vercel, or in `.env.local` for local use. `.env.example` lists them
 | Name | Required | Default | What it does |
 | --- | --- | --- | --- |
 | `RAPIDAPI_KEY` | For real listings | none | Key for the "Realty in US" API on RapidAPI. Without it the app uses demo data. |
-| `RAPIDAPI_HOST` | If your listing's host differs | `realty-in-us.p.rapidapi.com` | The RapidAPI host of the "Realty in US" listing you subscribed to. Only hosts of the form `name.p.rapidapi.com` are accepted, so a typo cannot send your key to another site; anything else is ignored with a warning in the page. |
+| `RAPIDAPI_HOST` | Only for another listing | `realty-in-us.p.rapidapi.com` (Api Dojo) | Leave empty for the Api Dojo listing. To use a different RapidAPI listing with the same endpoints, set its host here (the listing's code samples show it as `x-rapidapi-host`). Only hosts of the form `name.p.rapidapi.com` are accepted, so a typo cannot send your key to another site; anything else is ignored with a warning in the page. |
 | `ANTHROPIC_API_KEY` | For real use | none | Used for safety research and property analysis. Without it, areas are not scored (they are flagged, not removed) and properties cannot be analyzed. |
 | `APP_PASSWORD` | Strongly recommended on Vercel | none (no gate) | Password for the whole app. |
 | `KV_REST_API_URL`, `KV_REST_API_TOKEN` | Strongly recommended on Vercel | none | Upstash Redis REST credentials, normally added by the Vercel Marketplace integration. `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` work too. |
@@ -165,13 +165,17 @@ The app shows an estimated cost for each analysis, computed from the token count
 
 The automatic run is the big lever. After a search the browser analyzes up to `MAX_ANALYSES_PER_RUN` properties (default 40) on its own. At the estimates above, 40 properties can cost $10 to $20 in one go. Lower the setting if that is more than you want. The daily ceiling (default 150 analyses, which could be $40 to $75) is a backstop.
 
-## What has not been verified yet
+## What has and has not been verified
 
-The build environment could not reach the live services, so these have not been exercised for real:
+Checked against the live services while building (December 2026):
 
-- The RapidAPI "Realty in US" API: request parameters and response field names follow research, not a live response. The search tries simpler queries when one is rejected. The listing itself has moved on RapidAPI (see step 1 under "Deploy to Vercel"), and whether a re-published listing answers exactly like the original is not confirmed either.
-- The US Census geocoder.
-- The Overpass API (the live map fallback used outside the bundled area).
+- The US Census geocoder: the center of ZIP 44077 and a second point resolved to the expected municipalities and census tracts.
+- The Overpass API (the live map fallback used outside the bundled area): one point was answered live and matched the bundled map data, with the nearest rail line and main roads within a foot of each other. On later attempts none of the public Overpass servers answered, which is common for them; the app then leaves those listings pending and says so.
+- RapidAPI's answer for a key whose account is not subscribed to the API, which the app reports as a setup problem.
+
+Not exercised for real:
+
+- The listings from the RapidAPI "Realty in US" API: request parameters and response field names follow research, not a live response. The search tries simpler queries when one is rejected.
 - The Claude API calls: web search research, structured output, photo analysis, and the fallback to another model when a request is declined.
 - A real Vercel deployment, including the Upstash Redis integration and the 300-second function limit.
 
@@ -197,7 +201,8 @@ When something does not work:
 2. Check the function logs on Vercel (Project > Logs). Log lines are prefixed by the part that wrote them: `[listings:realtor]` (listings API, including a note when a response has an unexpected shape), `[safety]`, `[photos]`, `[ai]`, `[geo]`, `[store]`, and `[api:<route>]` (for example `[api:analyze]`).
 3. Common causes:
    - No listings in a real search: the RapidAPI plan is not subscribed or out of requests, or the response format differs from what the parser expects (look for `[listings:realtor]` lines).
-   - "The listings source refused the API key": the key is wrong, or the account is not subscribed to the listing at the host the message names. Subscribe to that listing, or point `RAPIDAPI_HOST` at the one you did subscribe to.
+   - "RapidAPI says this account is not subscribed to the API at ...": RapidAPI found no subscription to that API for the account behind the key. Open the API the message names on RapidAPI and subscribe on its Pricing tab (the free Basic plan is enough). A key copied from a different RapidAPI account gets the same answer.
+   - "The listings source refused the API key": the key is wrong or was revoked. Copy it again from the API's page on RapidAPI.
    - "The API at ... has no /properties/v3/list endpoint": `RAPIDAPI_HOST` names a different kind of API (a Zillow-based one, for example). Use a "Realty in US" listing.
    - Areas fall back to the postal city name: the Census lookup failed or was too slow, so the area may be wider than the real municipality. Safety research then runs for the postal city, and again for the real municipality once a later search resolves it, so a Census outage can cost a few extra research runs. If you see this warning and want to avoid that, press Stop and search again in a few minutes.
    - Highway or rail checks stay pending outside the bundled map area: the Overpass servers did not answer. Try again in a few minutes.

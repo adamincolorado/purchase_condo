@@ -254,14 +254,44 @@ describe("realtor search: which RapidAPI listing", () => {
 });
 
 describe("realtor search: errors", () => {
-  it("maps 401/403 to not_configured with a helpful message", async () => {
+  it("says the account is not subscribed when RapidAPI answers so (the reply seen live)", async () => {
+    const { calls } = mockFetch(() => json({ message: "You are not subscribed to this API." }, 403));
+    const error = await searchListings(DEFAULT_SEARCH).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "not_configured" });
+    const message = String((error as Error).message);
+    expect(message).toMatch(/not subscribed/);
+    expect(message).toMatch(/Pricing tab/);
+    expect(message).toMatch(/RAPIDAPI_KEY/);
+    // Names the listing to subscribe to, and the host the key was sent to.
+    expect(message).toContain('"Realty in US" by Api Dojo');
+    expect(message).toContain("realty-in-us.p.rapidapi.com");
+    // A simpler query would be refused the same way: nothing else is tried.
+    expect(calls).toHaveLength(1);
+  });
+
+  it("names the configured listing, not Api Dojo's, when RAPIDAPI_HOST points elsewhere", async () => {
+    vi.stubEnv("RAPIDAPI_HOST", "realty-in-us4.p.rapidapi.com");
     mockFetch(() => json({ message: "You are not subscribed to this API." }, 403));
     const error = await searchListings(DEFAULT_SEARCH).catch((e: unknown) => e);
     expect(error).toMatchObject({ code: "not_configured" });
-    expect(String((error as Error).message)).toMatch(/RAPIDAPI_KEY/);
-    expect(String((error as Error).message)).toMatch(/Realty in US/);
-    // Names the listing the key has to be subscribed to.
-    expect(String((error as Error).message)).toContain("realty-in-us.p.rapidapi.com");
+    const message = String((error as Error).message);
+    expect(message).toContain("realty-in-us4.p.rapidapi.com");
+    expect(message).toMatch(/the listing RAPIDAPI_HOST names/);
+    expect(message).not.toMatch(/Api Dojo/);
+  });
+
+  it("maps any other 401/403 to not_configured with a helpful message", async () => {
+    for (const status of [401, 403]) {
+      mockFetch(() => json({ message: "Invalid API key." }, status));
+      const error = await searchListings(DEFAULT_SEARCH).catch((e: unknown) => e);
+      expect(error, String(status)).toMatchObject({ code: "not_configured" });
+      const message = String((error as Error).message);
+      expect(message).toMatch(/refused the API key/);
+      expect(message).toMatch(/RAPIDAPI_KEY/);
+      expect(message).toMatch(/Realty in US/);
+      // Names the listing the key has to be subscribed to.
+      expect(message).toContain("realty-in-us.p.rapidapi.com");
+    }
   });
 
   it("maps 429 to rate_limited with Retry-After", async () => {

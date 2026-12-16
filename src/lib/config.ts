@@ -37,7 +37,7 @@ export interface ServerConfig {
   rapidApiKey: string | undefined;
   /**
    * RapidAPI gateway host of the listings API ("<listing>.p.rapidapi.com").
-   * A setting because marketplace listings get re-published under new names.
+   * A setting because the marketplace carries this API under several listings.
    */
   rapidApiHost: string;
   /** What RAPIDAPI_HOST held when it was not usable (the default host is used instead). */
@@ -76,7 +76,7 @@ const DEFAULT_OVERPASS_URLS = [
   "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ];
 
-/** The listing the request and response handling was written for. */
+/** "Realty in US" by Api Dojo: the listing the request and response handling was written for. */
 export const DEFAULT_RAPIDAPI_HOST = "realty-in-us.p.rapidapi.com";
 
 /**
