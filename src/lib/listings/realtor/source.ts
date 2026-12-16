@@ -1,17 +1,23 @@
 /**
  * Listing source backed by RapidAPI "Realty in US" (Realtor.com data).
  *
- * No request shape used here has been verified against a live response (see
- * the provider notes), so the search walks down a ladder of progressively
- * simpler queries and stops at the first one that returns listings in range:
+ * The search walks down a ladder of progressively simpler queries and stops
+ * at the first one that returns listings in range:
  *
  *   1. radius search (`search_location`) with the property-type filter
  *   2. radius search without the type filter (types are filtered locally)
  *   3. one `postal_code` search per nearby ZIP code, capped
  *
- * The happy path costs one request per 200 listings plus one for sold comps.
- * The free tier is small, so every later step only runs when the earlier one
- * demonstrably failed.
+ * Step 1, the sold-comps request and the detail request were checked against
+ * the live API in December 2026 and worked as written; steps 2 and 3 have
+ * only run against test doubles and stay as a safety net should the API
+ * change.
+ *
+ * The happy path costs one request per 200 listings plus one for sold comps,
+ * and one detail request per listing that is analyzed (it carries the full
+ * photo set, so the photos endpoint is only asked when it does not). The
+ * free plan allows 500 requests a month, so every later step only runs when
+ * the earlier one demonstrably failed.
  */
 import { ApiError } from "../../api/server";
 import type { ProviderInfo } from "../../modules";
@@ -22,6 +28,7 @@ import { haversineMiles, zipsAround, type SearchCenter } from "../geo";
 import type { ListingSource, SoldComp, SourceBatch, SourceListing, SourceQuery } from "../source";
 import { logUnexpectedShape, RealtorRejectedError, realtorFetch } from "./http";
 import {
+  daysSince,
   looksTruncated,
   parseDetailHome,
   parseSearchRow,
@@ -55,7 +62,8 @@ const RADIUS_SLACK_MILES = 1;
 const ZIP_SLACK_MILES = 3;
 const SOLD_LIMIT = 200;
 const SOLD_WINDOW_DAYS = 183;
-const DETAILS_CACHE_VERSION = 1;
+/** Bump when DetailPatch gains fields, so details saved in the old shape are fetched again. */
+const DETAILS_CACHE_VERSION = 2;
 
 type Location = { search_location: { radius: number; location: string } } | { postal_code: string };
 
@@ -107,25 +115,63 @@ interface CachedDetails {
   v: number;
   /** Photo count the source reported when the details were fetched. */
   photoCount: number;
+  /** Asking price and status of the listing the details were fetched for. */
+  price: number;
+  status: Listing["status"];
   patch: DetailPatch;
 }
 
-/** Merge detail fields into a listing. Never overwrites a value the search already had. */
+/**
+ * Saved details go with the listing as it was when they were fetched: they
+ * hold its price history and value estimate, so after a price or status
+ * change (the usual reason to analyze a listing again) they are fetched anew.
+ */
+function stillCurrent(cached: CachedDetails, listing: Listing): boolean {
+  return (
+    cached.v === DETAILS_CACHE_VERSION &&
+    cached.photoCount >= listing.photoCount &&
+    cached.price === listing.price &&
+    cached.status === listing.status
+  );
+}
+
+/**
+ * Merge detail fields into a listing. Never overwrites a value the search
+ * already had, with two exceptions where the detail response knows better:
+ * the value estimate (several providers with ranges instead of one figure)
+ * and the bathroom count, when the detail states it exactly (its plain count
+ * takes a half bath for a whole one, so that only fills a gap).
+ */
 export function applyDetails(listing: Listing, patch: DetailPatch): Listing {
   const description =
     patch.description && (!listing.description || patch.description.length > listing.description.length)
       ? patch.description
       : listing.description;
+  const listDate = listing.listDate ?? patch.listDate;
+  const morePhotos = patch.photos.length > listing.photos.length;
   return {
     ...listing,
+    address: { ...listing.address, neighborhood: listing.address.neighborhood ?? patch.neighborhood },
     description,
-    photos: patch.photos.length > listing.photos.length ? patch.photos : listing.photos,
+    photos: morePhotos ? patch.photos : listing.photos,
+    // Labels only make sense next to the photo list they were read with.
+    ...(morePhotos ? { photoLabels: patch.photoLabels.length === patch.photos.length ? patch.photoLabels : [] } : {}),
     hoaFeeMonthly: listing.hoaFeeMonthly ?? patch.hoaFeeMonthly,
     taxAnnual: listing.taxAnnual ?? patch.taxAnnual,
     features: [...new Set([...listing.features, ...patch.features])],
     lotSqft: listing.lotSqft ?? patch.lotSqft,
     stories: listing.stories ?? patch.stories,
     garageSpaces: listing.garageSpaces ?? patch.garageSpaces,
+    yearBuilt: listing.yearBuilt ?? patch.yearBuilt,
+    baths: patch.bathsExact ? (patch.baths ?? listing.baths) : (listing.baths ?? patch.baths),
+    listDate,
+    daysOnMarket: listing.daysOnMarket ?? daysSince(listDate, new Date(listing.fetchedAt)),
+    lastSoldDate: listing.lastSoldDate ?? patch.lastSoldDate,
+    lastSoldPrice: listing.lastSoldPrice ?? patch.lastSoldPrice,
+    valueEstimate: patch.valueEstimate ?? listing.valueEstimate ?? null,
+    history: patch.history.length > 0 ? patch.history : (listing.history ?? []),
+    dataSheet: patch.dataSheet.length > 0 ? patch.dataSheet : (listing.dataSheet ?? []),
+    notices: [...new Set([...(listing.notices ?? []), ...patch.notices])],
   };
 }
 
@@ -133,12 +179,24 @@ function emptyPatch(): DetailPatch {
   return {
     description: null,
     photos: [],
+    photoLabels: [],
     hoaFeeMonthly: null,
     taxAnnual: null,
     features: [],
     lotSqft: null,
     stories: null,
     garageSpaces: null,
+    yearBuilt: null,
+    baths: null,
+    bathsExact: false,
+    listDate: null,
+    neighborhood: null,
+    lastSoldDate: null,
+    lastSoldPrice: null,
+    valueEstimate: null,
+    history: [],
+    dataSheet: [],
+    notices: [],
   };
 }
 
@@ -356,7 +414,7 @@ export function createRealtorSource(apiKey: string | undefined): ListingSource {
     const cacheKey = keys.listingDetails(listing.id);
 
     const cached = await store.get<CachedDetails>(cacheKey);
-    if (cached && cached.v === DETAILS_CACHE_VERSION && cached.photoCount >= listing.photoCount) {
+    if (cached && stillCurrent(cached, listing)) {
       return { ...applyDetails(listing, cached.patch), detailsComplete: true };
     }
 
@@ -390,8 +448,11 @@ export function createRealtorSource(apiKey: string | undefined): ListingSource {
     }
 
     // The detail response usually carries the full photo set; only ask the
-    // photos endpoint when it did not.
-    if (needPhotos && Math.max(patch.photos.length, listing.photos.length) < listing.photoCount) {
+    // photos endpoint when it did not. A listing left without any description
+    // is not analyzed (see /api/analyze), so its photos alone are not worth a
+    // request of a small monthly quota.
+    const stillNoText = failed && !listing.description;
+    if (needPhotos && !stillNoText && Math.max(patch.photos.length, listing.photos.length) < listing.photoCount) {
       try {
         const body = await realtorFetch(apiKey, {
           method: "GET",
@@ -400,7 +461,7 @@ export function createRealtorSource(apiKey: string | undefined): ListingSource {
         });
         const photos = readPhotoList(body);
         if (photos) {
-          if (photos.length > patch.photos.length) patch = { ...patch, photos };
+          if (photos.length > patch.photos.length) patch = { ...patch, photos, photoLabels: [] };
           fetchedAny = true;
         } else {
           logUnexpectedShape(PHOTOS_PATH, body);
@@ -416,7 +477,7 @@ export function createRealtorSource(apiKey: string | undefined): ListingSource {
     const merged = applyDetails(listing, patch);
     if (failed) return merged; // Partial: leave detailsComplete false so a later call can finish it.
 
-    const entry: CachedDetails = { v: DETAILS_CACHE_VERSION, photoCount: listing.photoCount, patch };
+    const entry: CachedDetails = { v: DETAILS_CACHE_VERSION, photoCount: listing.photoCount, price: listing.price, status: listing.status, patch };
     await store.set(cacheKey, entry, TTL.week);
     return { ...merged, detailsComplete: true };
   }

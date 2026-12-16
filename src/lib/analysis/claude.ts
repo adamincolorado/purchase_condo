@@ -74,16 +74,30 @@ export async function analyzeWithClaude(input: AnalysisInput, deps: AnalyzeDeps 
       deps.deadlineAt === undefined ? undefined : deps.deadlineAt - Date.now() - MIN_MODEL_MS - AFTER_MODEL_MS;
     const batch = await (deps.loadPhotos ?? preparePhotos)(listing.photos, {
       listingId: listing.id,
+      ...(listing.photoLabels && listing.photoLabels.length > 0 ? { labels: listing.photoLabels } : {}),
       ...(photoTimeoutMs === undefined ? {} : { timeoutMs: photoTimeoutMs }),
     });
+    // Photos are half of what is being paid for. When the listing has some and
+    // every download failed, the fault is on the way to the image server, and
+    // a paid analysis of the text alone would be kept for a year.
+    if (batch.attempted > 0 && batch.photos.length === 0) {
+      throw new ApiError(
+        "upstream_error",
+        `None of this listing's photos could be downloaded (${batch.attempted} tried), so the analysis was not started and nothing was charged. ` +
+          "Try again in a minute. To analyze listings from their text alone, set MAX_PHOTOS_PER_LISTING=0.",
+      );
+    }
+    const largestEdgePx =
+      batch.photos.length > 0 ? Math.max(...batch.photos.map((photo) => Math.max(photo.width, photo.height))) : null;
     const factSheet = buildFactSheet(
       input,
       {
         sent: batch.photos.length,
         total: Math.max(listing.photoCount, listing.photos.length),
+        tried: batch.attempted,
         failed: batch.failed,
-        largestEdgePx:
-          batch.photos.length > 0 ? Math.max(...batch.photos.map((photo) => Math.max(photo.width, photo.height))) : null,
+        spread: (batch.available ?? batch.attempted) > batch.attempted,
+        largestEdgePx,
       },
       now.toISOString().slice(0, 10),
     );
@@ -144,6 +158,8 @@ export async function analyzeWithClaude(input: AnalysisInput, deps: AnalyzeDeps 
       listing,
       result,
       photoUrls: batch.photos.map((photo) => photo.url),
+      photosFailed: batch.failed,
+      photoLargestEdgePx: largestEdgePx,
       model: servedBy,
       effort,
       promptVersion: ANALYSIS_PROMPT_VERSION,

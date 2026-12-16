@@ -4,9 +4,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PipelineActions } from "../hooks/pipeline";
 import type { PipelineState } from "../hooks/pipeline-store";
 import { featureLabel } from "../lib/pipeline/filters";
-import { ROAD_CLASSES, type AnalysisResult, type PropertyAnalysis, type RoomCondition, type SafetyAssessment } from "../lib/types";
+import { ROAD_CLASSES, type AnalysisResult, type Listing, type ListingEvent, type PropertyAnalysis, type RoomCondition, type SafetyAssessment } from "../lib/types";
 import type { ResultRow } from "../lib/ui/derive";
-import { addressLine, bedsBaths, costUsd, dateShort, dateTime, EM_DASH, feet, multiple, num, titleCase, usd } from "../lib/ui/format";
+import { displayListing, isEarlierAnalysis } from "../lib/ui/display-listing";
+import { addressLine, bedsBaths, costUsd, dateShort, dateTime, EM_DASH, feet, multiple, num, plural, titleCase, usd } from "../lib/ui/format";
 import { GRADE_TONE, PROPERTY_TYPE_LABELS, RATING_LABELS, ROAD_CLASS_LABELS } from "../lib/ui/theme";
 import { AlertIcon, CloseIcon, ExternalIcon, RetryIcon, Spinner } from "./icons";
 import { Countdown, ListingPhoto, Meter, Notice, StageChip, Tag } from "./ui";
@@ -151,7 +152,7 @@ function DetailBody({
         <AreaSafety safety={safety} />
         <Comps row={row} />
         <Facts row={row} />
-        {analysis && <Metadata analysis={analysis} />}
+        {analysis && <Metadata analysis={analysis} row={row} aiBlocked={aiBlocked} actions={actions} />}
       </div>
     </div>
   );
@@ -602,8 +603,85 @@ function Comps({ row }: { row: ResultRow }) {
   );
 }
 
+const HISTORY_ROWS = 12;
+/** Below this, the model was told it only had thumbnails (the same limit as in the analysis prompt). */
+const SMALL_PHOTO_EDGE_PX = 500;
+
+function lastSoldText(l: Listing): string {
+  if (l.lastSoldPrice === null || l.lastSoldPrice === undefined) return l.lastSoldDate ? dateShort(l.lastSoldDate) : EM_DASH;
+  return l.lastSoldDate ? `${usd(l.lastSoldPrice)}, ${dateShort(l.lastSoldDate)}` : usd(l.lastSoldPrice);
+}
+
+function valueEstimateText(e: Listing["valueEstimate"]): ReactNode {
+  if (!e) return EM_DASH;
+  const range = e.low !== null && e.high !== null ? `${usd(e.low)} to ${usd(e.high)}, ` : "";
+  return (
+    <>
+      {usd(e.value)}
+      <span className="block text-xs text-muted">
+        {range}
+        {plural(e.providers, "provider")}
+      </span>
+      <span className="block text-xs text-muted">Automated estimate from the listing source, not an appraisal</span>
+    </>
+  );
+}
+
+function PriceHistory({ history, asOf }: { history: ListingEvent[]; asOf: string | null }) {
+  const shown = history.slice(0, HISTORY_ROWS);
+  const more = history.length - shown.length;
+  return (
+    <div className="mt-3 overflow-x-auto" data-testid="price-history">
+      <h4 className="mb-1 text-[11px] tracking-[0.06em] text-muted uppercase">Price history</h4>
+      <table className="w-full min-w-[320px] border-collapse text-[13px]">
+        <caption className="sr-only">Listing and sale events, newest first</caption>
+        <thead>
+          <tr className="border-b border-rule-strong text-left text-[11px] tracking-[0.06em] text-ink-soft uppercase">
+            <th scope="col" className="py-1.5 pr-2 font-semibold">Date</th>
+            <th scope="col" className="py-1.5 pr-2 font-semibold">Event</th>
+            <th scope="col" className="py-1.5 text-right font-semibold">Price</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((e, i) => (
+            <tr key={`${e.date}-${e.event}-${i}`} className="border-b border-rule">
+              <td className="num py-1.5 pr-2">{dateShort(e.date)}</td>
+              <td className="py-1.5 pr-2">{e.event}</td>
+              <td className="num py-1.5 text-right">{usd(e.price)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {more > 0 && (
+        <details className="mt-1 text-[13px]">
+          <summary className="cursor-pointer text-xs text-muted">and {plural(more, "earlier event")}</summary>
+          <table className="mt-1 w-full min-w-[320px] border-collapse">
+            <caption className="sr-only">Earlier listing and sale events, newest first</caption>
+            <tbody>
+              {history.slice(HISTORY_ROWS).map((e, i) => (
+                <tr key={`${e.date}-${e.event}-${i}`} className="border-b border-rule">
+                  <td className="num py-1.5 pr-2">{dateShort(e.date)}</td>
+                  <td className="py-1.5 pr-2">{e.event}</td>
+                  <td className="num py-1.5 text-right">{usd(e.price)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+      {asOf && (
+        <p className="mt-1 text-xs text-muted" data-testid="price-history-as-of">
+          As recorded when this listing was analyzed ({dateShort(asOf)}). Later changes show up after it is analyzed again.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function Facts({ row }: { row: ResultRow }) {
-  const l = row.item.listing;
+  const l = displayListing(row.item.listing, row.analysis);
+  // The search rows carry no history, so what is shown is the record as it stood when the listing was analyzed.
+  const historyAsOf = (row.item.listing.history ?? []).length === 0 ? (row.analysis?.analyzedAt ?? null) : null;
   const facts: [string, ReactNode][] = [
     ["Type", PROPERTY_TYPE_LABELS[l.propertyType]],
     ["Bedrooms / baths", bedsBaths(l.beds, l.baths)],
@@ -617,7 +695,12 @@ function Facts({ row }: { row: ResultRow }) {
     ["Days on market", l.daysOnMarket ?? EM_DASH],
     ["Brokerage", l.brokerage ?? EM_DASH],
     ["Status", titleCase(l.status)],
+    ["Last sold", lastSoldText(l)],
+    ["Value estimate", valueEstimateText(l.valueEstimate)],
   ];
+  const notices = l.notices ?? [];
+  const history = l.history ?? [];
+  const dataSheet = l.dataSheet ?? [];
   return (
     <Section
       title="Listing facts"
@@ -630,6 +713,15 @@ function Facts({ row }: { row: ResultRow }) {
         ) : null
       }
     >
+      {notices.length > 0 && (
+        <p className="mb-3 flex flex-wrap gap-1.5" data-testid="listing-notices">
+          {notices.map((n) => (
+            <Tag key={n} tone="warn">
+              {n}
+            </Tag>
+          ))}
+        </p>
+      )}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-3">
         {facts.map(([k, v]) => (
           <div key={k}>
@@ -638,6 +730,7 @@ function Facts({ row }: { row: ResultRow }) {
           </div>
         ))}
       </dl>
+      {history.length > 0 && <PriceHistory history={history} asOf={historyAsOf} />}
       {l.features.length > 0 && (
         <p className="mt-3 flex flex-wrap gap-1.5">
           {l.features.map((f) => (
@@ -646,11 +739,58 @@ function Facts({ row }: { row: ResultRow }) {
         </p>
       )}
       {l.description && <p className="mt-3 text-sm text-ink-soft">{l.description}</p>}
+      {dataSheet.length > 0 && (
+        <details className="mt-3 text-sm" data-testid="data-sheet">
+          <summary className="cursor-pointer text-ink-soft">Listing data sheet ({plural(dataSheet.length, "line")})</summary>
+          <ul className="mt-1.5 space-y-1 text-ink-soft">
+            {dataSheet.map((line, i) => {
+              // "Category: entry; entry" as the listing source wrote it; shown as text, never as markup.
+              const cut = line.indexOf(": ");
+              return (
+                <li key={i}>
+                  {cut > 0 ? (
+                    <>
+                      <span className="font-semibold text-ink">{line.slice(0, cut)}</span>
+                      {line.slice(cut)}
+                    </>
+                  ) : (
+                    line
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
     </Section>
   );
 }
 
-function Metadata({ analysis }: { analysis: PropertyAnalysis }) {
+/** What the stored analysis says about the photos it was given, beyond their number. */
+function photoReviewNote(analysis: PropertyAnalysis): string | null {
+  if (analysis.method === "sample") return null;
+  const parts: string[] = [];
+  const total = Math.max(analysis.listing.photoCount, analysis.listing.photos.length);
+  if (total > analysis.photoUrls.length) parts.push(`of ${num(total)} in the listing`);
+  if (analysis.photosFailed) parts.push(`${num(analysis.photosFailed)} could not be loaded`);
+  const edge = analysis.photoLargestEdgePx;
+  if (typeof edge === "number") parts.push(edge < SMALL_PHOTO_EDGE_PX ? `small thumbnails only (largest ${num(edge)} px)` : `largest ${num(edge)} px`);
+  return parts.length > 0 ? parts.join("; ") : null;
+}
+
+function Metadata({
+  analysis,
+  row,
+  aiBlocked,
+  actions,
+}: {
+  analysis: PropertyAnalysis;
+  row: ResultRow;
+  aiBlocked: boolean;
+  actions: Pick<PipelineActions, "analyzeOne">;
+}) {
+  const photoNote = photoReviewNote(analysis);
+  const busy = row.status === "analyzing" || row.status === "queued";
   return (
     <Section title="About this analysis" id="d-meta" aside={analysis.method === "sample" ? <Tag tone="dark">Sample analysis</Tag> : null}>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-3">
@@ -674,7 +814,10 @@ function Metadata({ analysis }: { analysis: PropertyAnalysis }) {
         </div>
         <div>
           <dt className="text-[11px] tracking-[0.06em] text-muted uppercase">Photos reviewed</dt>
-          <dd className="num">{analysis.photoUrls.length}</dd>
+          <dd className="num" data-testid="photos-reviewed">
+            {analysis.photoUrls.length}
+            {photoNote && <span className="block text-xs text-muted">{photoNote}</span>}
+          </dd>
         </div>
         <div>
           <dt className="text-[11px] tracking-[0.06em] text-muted uppercase">Effort</dt>
@@ -685,6 +828,20 @@ function Metadata({ analysis }: { analysis: PropertyAnalysis }) {
         Analyses are saved, so this property is never analyzed twice unless you ask. Estimates use public list prices and are rough.
         {analysis.method === "sample" ? " Sample analyses are canned demo content, not a real review." : ""}
       </p>
+      {isEarlierAnalysis(analysis) && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="earlier-analysis-note">
+          <p className="min-w-0 flex-1 basis-64">
+            This analysis was made by an earlier version of the app, before it read the listing&apos;s price history and data sheet and chose photos
+            from the whole set. Analyzing it again uses those and costs one new analysis.
+          </p>
+          {/* When the listing changed, the notice at the top already offers the same button. */}
+          {!row.changedSinceAnalysis && (
+            <button type="button" className="btn btn-secondary btn-sm" disabled={aiBlocked || busy} onClick={() => actions.analyzeOne(row.item.listing.id, { force: true })}>
+              <RetryIcon size={12} /> Analyze again
+            </button>
+          )}
+        </div>
+      )}
     </Section>
   );
 }

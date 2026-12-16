@@ -7,13 +7,13 @@ Defaults: ZIP 44077, 10 miles, $150,000 to $250,000. All three can be changed in
 Two things to know before you start:
 
 - It runs in demo mode with no keys at all, on fictional listings. Try that first.
-- The paid services (real listings and the Claude calls) have not been run for real yet; only the free lookups were checked live. Read "What has and has not been verified" before you rely on a first real run.
+- The listings search has been run against the live API (December 2026). The Claude calls and the photo downloads have not been run for real from where this was built. Read "What has and has not been verified" before you rely on a first real run.
 
 ## What it does
 
 The browser drives the pipeline one stage at a time, so you can watch listings drop out as each check finishes.
 
-1. **Search.** Lists condos and apartments for sale within the radius and price range (the page also offers co-ops and townhouses). Results are reused for 6 hours.
+1. **Search.** Lists condos and apartments for sale within the radius and price range (the page also offers co-ops and townhouses). Results are reused for 6 hours. The live listing source's search results carry price, address, beds, baths and size but not the year built, the association fee, the time on market or the description; those appear on a property once it has been analyzed, because the analysis loads the listing's full record.
 2. **Areas.** Works out which municipality each listing is in, using the US Census geocoder. A postal city like "Painesville, OH" can cover several townships and villages with separate police departments and statistics, so the postal city is not used when the Census lookup works.
 3. **Safety.** Scores each municipality from reported crime statistics and removes those below your minimum score (default 50). See "How the filters decide".
 4. **Highways and major roads.** Removes listings within 500 ft of the selected road classes.
@@ -47,7 +47,7 @@ Demo mode is on whenever `RAPIDAPI_KEY` is not set. You can also force it with `
 
 You need accounts at Vercel, RapidAPI, Anthropic, and (through Vercel) Upstash.
 
-1. **Get a RapidAPI key.** On RapidAPI, open the "Realty in US" API by Api Dojo (`rapidapi.com/apidojo/api/realty-in-us`, host `realty-in-us.p.rapidapi.com`), subscribe to its free Basic plan on the Pricing tab, and copy your key (shown as `X-RapidAPI-Key` in the code samples). Mind the name: a search for "realty in us" also lists other APIs with the same or a similar name (`realty-in-us4`, `realty-in-us5`, "Realty US", and several built on Zillow). The app was written for the Api Dojo one, and a key only works for the APIs its account is subscribed to: without the subscription RapidAPI answers "You are not subscribed to this API." Leave `RAPIDAPI_HOST` empty; it exists only for using another listing that offers the same three calls (`properties/v3/list`, `properties/v3/detail`, `properties/v3/get-photos`). Check the plan's monthly request limit on the Pricing tab: a search takes roughly one request per 200 listings, plus one for sold comparables, and analyzing a property can take one or two more (details and photos). The free tier is small. These numbers come from reading the code, not from a live run.
+1. **Get a RapidAPI key.** On RapidAPI, open the "Realty in US" API by Api Dojo (`rapidapi.com/apidojo/api/realty-in-us`, host `realty-in-us.p.rapidapi.com`), subscribe to its free Basic plan on the Pricing tab, and copy your key (shown as `X-RapidAPI-Key` in the code samples). Mind the name: a search for "realty in us" also lists other APIs with the same or a similar name (`realty-in-us4`, `realty-in-us5`, "Realty US", and several built on Zillow). The app was written for the Api Dojo one, and a key only works for the APIs its account is subscribed to: without the subscription RapidAPI answers "You are not subscribed to this API." Leave `RAPIDAPI_HOST` empty; it exists only for using another listing that offers the same three calls (`properties/v3/list`, `properties/v3/detail`, `properties/v3/get-photos`). Mind the plan's monthly request limit: the free Basic plan allowed 500 requests a month when this was checked (December 2026). A search takes one request per 200 listings plus one for sold comparables, and is then reused for 6 hours; analyzing a property takes one more, for its full record (which includes all its photos). On the default search that was 2 requests for the search and 35 for the properties that matched. Stored analyses are not fetched again.
 2. **Get an Anthropic API key** from the Anthropic Console. It needs access to the model you configure (default `claude-opus-5-5`).
 3. **Push this project to a Git repository** and import it in Vercel. It is detected as a Next.js project; the default build settings are right.
 4. **Add environment variables** (Project Settings > Environment Variables): at minimum `RAPIDAPI_KEY`, `ANTHROPIC_API_KEY` and `APP_PASSWORD`. See the table below.
@@ -82,7 +82,7 @@ Set these in Vercel, or in `.env.local` for local use. `.env.example` lists them
 | `MAX_ANALYSES_PER_DAY` | No | 150 (1 to 5000) | Server-side ceiling on paid analyses per UTC day. |
 | `MAX_SAFETY_RESEARCH_PER_DAY` | No | 40 (1 to 1000) | Server-side ceiling on safety research runs per UTC day. |
 | `ANALYZE_CONCURRENCY` | No | 2 (1 to 6) | Analyses running at once. |
-| `MAX_PHOTOS_PER_LISTING` | No | 24 (0 to 40) | Photos sent to the AI per property. 0 analyzes without photos. |
+| `MAX_PHOTOS_PER_LISTING` | No | 24 (0 to 40) | Photos sent to the AI per property. A listing with more gets a selection (see "The AI analysis and what it costs"). 0 analyzes without photos. |
 | `PHOTO_MAX_EDGE_PX` | No | 1280 (512 to 2048) | Photos are resized so the longest edge is at most this. |
 | `SEARCH_CACHE_HOURS` | No | 6 (0 to 168) | How long an identical search is reused. 0 turns it off. |
 | `SAFETY_CACHE_DAYS` | No | 180 (1 to 730) | How long a researched safety score is kept. An area the research could not score is kept for at most 30 days, and research that failed outright for 6 hours, before it is tried again. |
@@ -134,16 +134,20 @@ Distances are straight-line from the listing's coordinates to the nearest line w
 
 ## The AI analysis and what it costs
 
-For each property that passes the filters, one request goes to Claude with a fact sheet (listing details, market comparables from the same search, the area's safety result, the road and rail distances) and up to 24 photos. The reply is checked against a fixed structure. It contains:
+For each property that passes the filters, the app first loads the listing's full record from the listing source (one request). Then one request goes to Claude with a fact sheet and up to 24 photos. The fact sheet holds the listing details, its price and sale history, the last recorded sale, the listing site's automated value estimate, the listing's data sheet (what the association fee covers, heating, parking, roof, flood rating and so on), market comparables from the same search, the area's safety result, and the road and rail distances. The reply is checked against a fixed structure. It contains:
 
 - A deal score (0 to 100) with a fair value range, reasoning and negotiation notes.
 - A photo review: condition score, finish level, room-by-room notes, red flags, and what the photos do not show.
 - Strengths and weaknesses grouped as location, property (building and association) and unit.
 - Scores for location, property and unit, questions to ask the agent, and a confidence level.
 
-The overall score is a fixed blend computed by the app: deal 35%, unit 25%, property 20%, location 20%. A property with no usable photos is analyzed from the text alone and the photo review says so.
+The overall score is a fixed blend computed by the app: deal 35%, unit 25%, property 20%, location 20%.
 
-Analyses are stored for a year and are not repeated unless you press "Re-analyze" on a property, which replaces the stored result. With Redis they are shared across devices and deployments. Two browser tabs or devices asking for the same property at once share one model call.
+An analysis is only started with the whole listing in hand, because it is paid for and then kept for a year. If the listing's full record cannot be loaded, or the listing has photos and not one of them can be downloaded, the property is shown as failed with the reason and nothing is charged. A listing that has no photos at all is analyzed from its text and the photo review says so. "About this analysis" on each property shows how many photos the model saw, how many could not be loaded and how large the largest one was.
+
+Most listings have more photos than the limit (23 of the 35 matches on the default search had more than 24). The app then chooses which ones the model sees instead of taking the first 24: the lead photo, the kitchen and bathroom photos (each kind may take up to a third of the places), and an even selection of the rest, so that every kind of room is seen and the rooms photographed from many angles are the ones that give up photos. It goes by the room label the listing site attaches to each photo; without labels it spreads the picks evenly across the set. The model is told that it has a selection, so a room it was not sent is reported as not seen, not as hidden. The photo numbers in the analysis are the numbers in the property's gallery.
+
+Analyses are stored for a year and are not repeated unless you press "Re-analyze" on a property, which replaces the stored result. The button appears when the listing's price, photos or size changed since the analysis. A listing's full record is kept for a week and loaded again sooner when its price or status changes, so a re-analysis sees the current price history. Facts that only the full record has (year built, fees, price history) are shown as they were on the day of the analysis; days on market are counted up to the current search. With Redis they are shared across devices and deployments. Two browser tabs or devices asking for the same property at once share one model call.
 
 Any listing can be analyzed on request, including one a filter removed; the model is given the actual distances and crime figures and is told not to assume the listing passed.
 
@@ -171,15 +175,18 @@ Checked against the live services while building (December 2026):
 
 - The US Census geocoder: the center of ZIP 44077 and a second point resolved to the expected municipalities and census tracts.
 - The Overpass API (the live map fallback used outside the bundled area): one point was answered live and matched the bundled map data, with the nearest rail line and main roads within a foot of each other. On later attempts none of the public Overpass servers answered, which is common for them; the app then leaves those listings pending and says so.
+- The listings from the RapidAPI "Realty in US" API by Api Dojo, through the app's own code: the default search (ZIP 44077, 10 miles, $150,000 to $250,000) returned 103 condos for sale, of which 35 matched the price range and radius; the sold-comparables request returned the 200 most recent sales (about five months' worth); and the full record of one listing came back with its description, all 31 photos, year built, association fee, tax history, price history, value estimates and data sheet. The parser was then corrected against those responses: bathrooms count a half bath as a half, and the date a listing went on the market is read from its history because the API leaves that field empty. Only the first, simplest form of the search was needed; the fallback queries have run only in tests.
 - RapidAPI's answer for a key whose account is not subscribed to the API, which the app reports as a setup problem.
+- A deployment on Vercel served the page and reported its own setup state.
 
 Not exercised for real:
 
-- The listings from the RapidAPI "Realty in US" API: request parameters and response field names follow research, not a live response. The search tries simpler queries when one is rejected.
 - The Claude API calls: web search research, structured output, photo analysis, and the fallback to another model when a request is declined.
-- A real Vercel deployment, including the Upstash Redis integration and the 300-second function limit.
+- Downloading listing photos from the listing site's image server. The app asks for a larger rendition of each photo than the thumbnail the API links to and falls back to the thumbnail when that fails; which rendition the server actually gives could not be tried from where this was built. "About this analysis" on a property shows the size of the largest photo the model saw, and each analysis logs a `[photos]` line that says which rendition worked.
+- On Vercel: the Upstash Redis integration and the 300-second function limit.
+- Listing types other than condos (every row the live search returned was a condo), listings with a 55+ restriction, foreclosures and new construction: the flags are read as the API documents them but none appeared in the live responses.
 
-The code is defensive and unit-tested against fixtures, and demo mode runs the whole pipeline end to end in a browser. Even so, the first real run may need small fixes.
+The code is defensive and unit-tested against fixtures shaped like the live responses, and demo mode runs the whole pipeline end to end in a browser. Even so, the first real analyses may need small fixes.
 
 To check the live services yourself in one step, from your own machine with the keys in `.env.local`:
 
@@ -187,7 +194,7 @@ To check the live services yourself in one step, from your own machine with the 
 npm run test:live
 ```
 
-It always checks the Census geocoder and Overpass (free). With `RAPIDAPI_KEY` set it also runs the default search and loads one listing's details (a few requests of your plan's quota). The Claude checks cost money, so they only run when you name them: `LIVE_AI=extract` (one short call, about a cent), `LIVE_AI=research` (the web research for one town, roughly $0.30 to $0.80) or `LIVE_AI=analysis` (one property with photos, roughly $0.25 to $0.50; needs both keys). For example:
+It always checks the Census geocoder and Overpass (free). With `RAPIDAPI_KEY` set it also runs the default search and loads one listing's details (3 requests of your plan's monthly quota). The Claude checks cost money, so they only run when you name them: `LIVE_AI=extract` (one short call, about a cent), `LIVE_AI=research` (the web research for one town, roughly $0.30 to $0.80) or `LIVE_AI=analysis` (one property with photos, roughly $0.25 to $0.50; needs both keys). For example:
 
 ```bash
 LIVE_AI=extract npm run test:live
@@ -214,7 +221,8 @@ When something does not work:
    - "...is paused for about N more minutes because 3 attempts in a row failed": the safeguard against paying for the same failure repeatedly. The message quotes the last failure. Fix the cause if there is one (model settings, `ANALYSIS_EFFORT`, `MAX_PHOTOS_PER_LISTING`); the pause ends by itself, and the page notices when it has ("Check again" in the banner asks sooner).
    - "The AI provider's answer broke off part-way through": the connection failed after the model had started writing. What it had written may be charged, so the request is not repeated automatically and it counts toward the pause above. Press Retry.
    - "The AI provider had a temporary problem" or "The connection to the AI provider was lost": the request failed before an answer began. The page tries once more by itself; after that, press Retry.
-   - "The full description and photos of this listing could not be loaded": a very large search returned shortened listings, and the listing source did not answer when the full one was requested for the analysis. Nothing was charged. Try again, or narrow the search.
+   - "The full description and photos of this listing could not be loaded": the listing source did not answer when the listing's full record was requested for the analysis, so the analysis was not started. Nothing was charged. Try again in a minute. If every property fails this way, the RapidAPI plan's monthly request limit is probably used up (the RapidAPI dashboard shows the count).
+   - "None of this listing's photos could be downloaded": the listing has photos, but the image server refused or failed every one, so the analysis was not started and nothing was charged. Try again. If every property fails this way, the image server is turning the deployment away; the function log's `[photos]` lines say how. `MAX_PHOTOS_PER_LISTING=0` analyzes from the listing text alone.
    - Analysis time-outs: the model call was too slow for the 300-second limit. Nothing is saved for a timed-out analysis, and it is not retried automatically because the tokens may already have been billed. Press Retry, or lower `ANALYSIS_EFFORT` to `medium`.
    - "These search results are out of date. Search again.": the listings the browser holds were issued more than 48 hours ago, or the server's keys changed. Run the search again; stored analyses and safety research are reused.
    - "...is already being analyzed (or researched) by another request": a second tab or device is working on the same property or area. The page waits and picks up the shared result instead of paying twice.
@@ -258,7 +266,7 @@ Arguments: `--center lat,lng` (default: ZIP 44077), `--radius-miles` (default 30
 
 ## Data sources and limits
 
-- **Listings:** the "Realty in US" API on RapidAPI, an unofficial wrapper around Realtor.com data. Check RapidAPI's and the listing source's terms for your use. Listing data can be wrong or stale; confirm details with the agent.
+- **Listings:** the "Realty in US" API on RapidAPI, an unofficial wrapper around Realtor.com data. Check RapidAPI's and the listing source's terms for your use. Listing data can be wrong or stale; confirm details with the agent. The value estimate shown for a property is the listing site's automated figure (the middle one when it quotes several providers, with the widest range), not an appraisal. Flood and noise ratings are passed along as the listing site gives them.
 - **Municipalities:** US Census Bureau geocoder.
 - **Crime figures:** gathered by Claude from the web (FBI, state programs, local police and sheriffs; modeled estimate sites only as a last resort and marked as such). They are not audited and can be wrong or out of date.
 - **Roads and rail:** OpenStreetMap contributors (ODbL), delivered via Overture Maps; the live fallback queries OpenStreetMap through Overpass. Attribution is shown in the app. Maps can lack a road or mislabel a rail line.

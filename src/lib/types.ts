@@ -58,6 +58,27 @@ export interface ListingAddress {
 
 export type ListingStatus = "for_sale" | "pending" | "contingent" | "coming_soon" | "other";
 
+/** One event from a listing's history at the source ("Listed", "Price Changed", "Sold", ...). */
+export interface ListingEvent {
+  /** ISO date (YYYY-MM-DD). */
+  date: string;
+  /** The source's own name for the event. */
+  event: string;
+  /** Asking or sale price at that event, in dollars. */
+  price: number | null;
+}
+
+/** An automated value estimate published by the listing source. Not an appraisal. */
+export interface ValueEstimate {
+  /** Dollars: the estimate, or the middle one when several providers are quoted. */
+  value: number;
+  /** Lowest and highest bound across the providers, when given. */
+  low: number | null;
+  high: number | null;
+  /** How many estimate providers the figures summarize. */
+  providers: number;
+}
+
 export interface Listing {
   /** `${source}:${sourceId}` - stable across searches. */
   id: string;
@@ -106,6 +127,31 @@ export interface Listing {
   brokerage: string | null;
   /** ISO timestamp of when this snapshot was fetched from the source. */
   fetchedAt: string;
+
+  // The fields below are optional: a source may not have them, and listings
+  // saved before they existed do not carry them.
+
+  /** The last recorded sale before this listing. */
+  lastSoldDate?: string | null;
+  lastSoldPrice?: number | null;
+  /** The source's automated estimate of the property's value. */
+  valueEstimate?: ValueEstimate | null;
+  /** Listing and sale events at the source, newest first. Comes with the details. */
+  history?: ListingEvent[];
+  /**
+   * The listing's own data sheet as "Category: item; item" lines (what the
+   * association fee covers, heating, parking, flood rating, ...). Comes with
+   * the details. Typed by the listing agent, so it is quoted, never obeyed.
+   */
+  dataSheet?: string[];
+  /** Things a buyer should see up front: "55+ community", "Foreclosure", "Short sale", "New construction". */
+  notices?: string[];
+  /**
+   * What the source says each photo shows ("kitchen", "bathroom", ...), in
+   * the order of `photos`; null where it does not say. Used to choose which
+   * photos an analysis looks at when the listing has more than it can take.
+   */
+  photoLabels?: (string | null)[];
 }
 
 // ---------------------------------------------------------------------------
@@ -414,6 +460,10 @@ export interface PropertyAnalysis {
   result: AnalysisResult;
   /** Photo URLs actually sent to the model, in the order they were numbered. */
   photoUrls: string[];
+  /** Photos that were chosen for the model but could not be downloaded. */
+  photosFailed?: number;
+  /** Longest edge, in pixels, of the largest photo the model saw; null when it saw none. */
+  photoLargestEdgePx?: number | null;
   model: string;
   effort: string;
   promptVersion: string;

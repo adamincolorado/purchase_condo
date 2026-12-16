@@ -88,12 +88,17 @@ export const POST = route("analyze", async (request: Request) => {
     // No point asking the listing source for details when the analysis would be refused anyway.
     await assertAnalysisCanStart(listing);
     const enriched = await withTimeoutFallback(loadListingDetails(listing), DETAILS_TIMEOUT_MS, listing);
-    // The search sent a cut-down copy of this listing (short description, few
-    // photos). An analysis is kept for a year, so it waits for the whole thing.
-    if (listing.trimmed && listing.source !== "sample" && !enriched.detailsComplete) {
+    // An analysis is paid for and kept for a year, so it waits for the whole
+    // listing. Two ways it can be missing: the search sent a cut-down copy
+    // (short description, few photos), or it sent a bare row (the live source's
+    // search rows carry one photo and no description) and the detail request
+    // failed or ran out of time.
+    const incomplete = !enriched.detailsComplete && (listing.trimmed || !enriched.description);
+    if (incomplete && listing.source !== "sample") {
       throw new ApiError(
         "upstream_error",
-        "The full description and photos of this listing could not be loaded from the listing source, so the analysis was not started. Try again.",
+        "The full description and photos of this listing could not be loaded from the listing source, so the analysis was not started and nothing was charged. " +
+          "Try again in a minute. If it keeps happening, the listing source's monthly request limit may be used up.",
       );
     }
     const input: AnalysisInput = {

@@ -112,13 +112,73 @@ describe("POST /api/analyze: a listing the size guard cut down", () => {
 });
 
 describe("POST /api/analyze: a listing that was not cut down", () => {
-  it("is analyzed even when its extra details could not be loaded (they are a bonus)", async () => {
-    const item = signed({ detailsComplete: false });
+  it("is analyzed with the description it already has when its extra details could not be loaded", async () => {
+    const item = signed({ detailsComplete: false, description: "A two-bedroom condo with a new roof." });
     const response = await post(item);
     expect(response.status).toBe(200);
     expect(loadDetails).toHaveBeenCalledTimes(1);
     expect(analyze).toHaveBeenCalledTimes(1);
     expect(analyze.mock.calls[0][0].item.listing.detailsComplete).toBe(false);
+  });
+});
+
+// The live source's search rows carry one photo and no description; everything
+// else arrives with the detail request.
+describe("POST /api/analyze: a bare search row", () => {
+  const bareRow = () => signed({ detailsComplete: false, description: null, photos: ["https://p.example.com/1.jpg"], photoCount: 31 });
+
+  it("is refused, unpaid, when the detail request fails (the listing comes back unchanged)", async () => {
+    const response = await post(bareRow());
+    expect(response.status).toBe(502);
+    const body = (await response.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("upstream_error");
+    expect(body.error.message).toMatch(/could not be loaded/);
+    expect(body.error.message).toMatch(/nothing was charged/);
+    expect(body.error.message).toMatch(/monthly request limit/);
+    expect(analyze).not.toHaveBeenCalled();
+    expect(await getStore().get(keys.analysis(LISTING_ID))).toBeNull();
+  });
+
+  it("is refused when the detail request does not answer in time", async () => {
+    vi.useFakeTimers();
+    try {
+      loadDetails.mockImplementation(() => new Promise<Listing>(() => {}));
+      const pending = post(bareRow());
+      await vi.advanceTimersByTimeAsync(30_000);
+      const response = await pending;
+      expect(response.status).toBe(502);
+      expect(analyze).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is analyzed once the detail request filled it in", async () => {
+    const filled = { description: "The whole description.", photos: ["https://p.example.com/1.jpg", "https://p.example.com/2.jpg"], detailsComplete: true };
+    loadDetails.mockImplementation(async (listing) => ({ ...listing, ...filled }));
+    const response = await post(bareRow());
+    expect(response.status).toBe(200);
+    expect(analyze.mock.calls[0][0].item.listing).toMatchObject(filled);
+  });
+
+  it("is analyzed when the description arrived and only the photo list is incomplete", async () => {
+    loadDetails.mockImplementation(async (listing) => ({ ...listing, description: "The whole description.", detailsComplete: false }));
+    const response = await post(bareRow());
+    expect(response.status).toBe(200);
+    expect(analyze).toHaveBeenCalledTimes(1);
+  });
+
+  it("is analyzed when the listing truly has no description (the detail request completed)", async () => {
+    loadDetails.mockImplementation(async (listing) => ({ ...listing, detailsComplete: true }));
+    const response = await post(bareRow());
+    expect(response.status).toBe(200);
+    expect(analyze).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not apply to the bundled sample listings", async () => {
+    const item = signed({ source: "sample", detailsComplete: false, description: null });
+    expect((await post(item)).status).toBe(200);
+    expect(analyze).toHaveBeenCalledTimes(1);
   });
 });
 

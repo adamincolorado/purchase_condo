@@ -124,6 +124,34 @@ describe("analyzeWithClaude: request", () => {
     expect(loadPhotos).toHaveBeenCalledWith(["https://p.example.com/1.jpg", "https://p.example.com/2.jpg", "https://p.example.com/3.jpg"], { listingId: "realtor:99" });
   });
 
+  it("hands the loader the listing's photo labels when it has them", async () => {
+    const { run } = scriptedRunner([answer()]);
+    const loadPhotos = loader(batchOf([photo(1)]));
+    const labelled = input();
+    labelled.item.listing = { ...labelled.item.listing, photoLabels: ["house_view", "kitchen", null] };
+    await analyzeWithClaude(labelled, baseDeps(run, loadPhotos));
+    expect(loadPhotos).toHaveBeenCalledWith(expect.any(Array), { listingId: "realtor:99", labels: ["house_view", "kitchen", null] });
+
+    const unlabelled = input();
+    unlabelled.item.listing = { ...unlabelled.item.listing, photoLabels: [] };
+    const second = loader(batchOf([photo(1)]));
+    await analyzeWithClaude(unlabelled, baseDeps(scriptedRunner([answer()]).run, second));
+    expect(second).toHaveBeenCalledWith(expect.any(Array), { listingId: "realtor:99" });
+  });
+
+  it("tells the model when the photos were chosen from a larger set, and when they are simply the first ones", async () => {
+    const chosen = scriptedRunner([answer()]);
+    await analyzeWithClaude(input(), baseDeps(chosen.run, loader({ ...batchOf([photo(1), photo(2)]), available: 20 })));
+    const chosenText = (chosen.calls[0].messages[0].content as { text: string }[])[0].text;
+    expect(chosenText).toContain("the listing has 20; these 2 were chosen from across the whole set");
+
+    // Everything the loader had was tried: the listing source simply gave fewer addresses than it counts.
+    const first = scriptedRunner([answer()]);
+    await analyzeWithClaude(input(), baseDeps(first.run, loader({ ...batchOf([photo(1), photo(2)]), available: 2 })));
+    const firstText = (first.calls[0].messages[0].content as { text: string }[])[0].text;
+    expect(firstText).toContain("the listing has 20; these are the first 2");
+  });
+
   it("builds the user turn as fact sheet, numbered photos, then the request", async () => {
     const { run, calls } = scriptedRunner([answer()]);
     await analyzeWithClaude(input(), baseDeps(run));
@@ -140,12 +168,13 @@ describe("analyzeWithClaude: request", () => {
     expect(content[5].text).toBe(ANALYSIS_REQUEST);
   });
 
-  it("tells the model when no photos could be loaded, and sends no images", async () => {
+  it("tells the model the photos were not reviewed when none were tried (photos switched off), and sends no images", async () => {
     const { run, calls } = scriptedRunner([answer()]);
-    await analyzeWithClaude(input(), baseDeps(run, loader(batchOf([], 3))));
+    await analyzeWithClaude(input(), baseDeps(run, loader({ ...batchOf([]), available: 3 })));
     const content = calls[0].messages[0].content as { type: string; text?: string }[];
     expect(content.map((block) => block.type)).toEqual(["text", "text"]);
-    expect(content[0].text).toContain("none could be loaded");
+    expect(content[0].text).toContain("The listing has 20 photos, but none are attached to this request");
+    expect(content[0].text).not.toContain("could be loaded");
   });
 
   it("warns about small thumbnails using the largest photo's long edge", async () => {
@@ -191,6 +220,15 @@ describe("analyzeWithClaude: result", () => {
     });
     expect(result.listing).toBe(item.item.listing);
     expect(result.photoUrls).toEqual(["https://p.example.com/1.jpg", "https://p.example.com/2.jpg"]);
+    expect(result.photosFailed).toBe(0);
+    expect(result.photoLargestEdgePx).toBe(1280);
+  });
+
+  it("records how many chosen photos failed to load and how large the largest one sent was", async () => {
+    const { run } = scriptedRunner([answer()]);
+    const result = await analyzeWithClaude(input(), baseDeps(run, loader(batchOf([photo(1, 640), photo(3, 480)], 3))));
+    expect(result.photosFailed).toBe(1);
+    expect(result.photoLargestEdgePx).toBe(640);
   });
 
   it("lists the photo URLs that were actually sent, not the listing's full list", async () => {
@@ -234,6 +272,7 @@ describe("analyzeWithClaude: result", () => {
     const { run } = scriptedRunner([answer()]);
     const result = await analyzeWithClaude(item, baseDeps(run, loader(batchOf([]))));
     expect(result.photoUrls).toEqual([]);
+    expect(result.photoLargestEdgePx).toBeNull();
     expect(result.result.photoReview).toMatchObject({ conditionScore: null, rooms: [], coverage: "none" });
   });
 
@@ -317,6 +356,26 @@ describe("analyzeWithClaude: failures", () => {
     expect(error).toBeInstanceOf(ApiError);
     expect(error.code).toBe("ai_error");
     expect(calls).toHaveLength(0);
+  });
+
+  it("refuses, before the model is called, when the listing has photos and every download failed", async () => {
+    const beforeModelCall = vi.fn(async () => {});
+    const { run, calls } = scriptedRunner([answer()]);
+    const error = await analyzeWithClaude(input(), { ...baseDeps(run, loader(batchOf([], 3))), beforeModelCall }).catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.code).toBe("upstream_error");
+    expect(error.message).toMatch(/None of this listing's photos could be downloaded \(3 tried\)/);
+    expect(error.message).toMatch(/nothing was charged/);
+    expect(error.message).toMatch(/MAX_PHOTOS_PER_LISTING=0/);
+    expect(beforeModelCall).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("goes ahead when only some of the photos failed", async () => {
+    const { run, calls } = scriptedRunner([answer()]);
+    const result = await analyzeWithClaude(input(), baseDeps(run, loader(batchOf([photo(2)], 3))));
+    expect(calls).toHaveLength(1);
+    expect(result.photoUrls).toEqual(["https://p.example.com/2.jpg"]);
   });
 
   it("never returns a partial analysis on failure", async () => {

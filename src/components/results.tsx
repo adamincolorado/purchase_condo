@@ -2,6 +2,7 @@
 
 import type { PipelineActions } from "../hooks/pipeline";
 import type { Derived, PipelineState } from "../hooks/pipeline-store";
+import { displayListing } from "../lib/ui/display-listing";
 import { SORT_OPTIONS, type ResultRow, type SortKey } from "../lib/ui/derive";
 import { addressLine, bedsBaths, num, plural, usd } from "../lib/ui/format";
 import { PROPERTY_TYPE_LABELS, RATING_LABELS } from "../lib/ui/theme";
@@ -197,8 +198,8 @@ export function ResultCard({
   onOpen: () => void;
   actions: Pick<PipelineActions, "analyzeOne">;
 }) {
-  const { listing } = row.item;
   const a = row.analysis;
+  const listing = displayListing(row.item.listing, a);
   const title = addressLine(listing.address);
   const stats = [bedsBaths(listing.beds, listing.baths), listing.sqft ? `${num(listing.sqft)} sq ft` : null, listing.yearBuilt ? `Built ${listing.yearBuilt}` : null].filter(Boolean);
 
@@ -281,6 +282,11 @@ export function ResultCard({
         <div className="relative z-10 mt-2 flex flex-wrap items-center gap-1.5">
           <Tag>{PROPERTY_TYPE_LABELS[listing.propertyType]}</Tag>
           {listing.priceReduction ? <Tag tone="accent">Price cut {usd(listing.priceReduction)}</Tag> : null}
+          {(listing.notices ?? []).map((n) => (
+            <Tag key={n} tone="warn">
+              {n}
+            </Tag>
+          ))}
           {a?.method === "sample" && <Tag>Sample analysis</Tag>}
           {row.outcome.warnings.map((w) => (
             <Tag key={w} tone="warn" title={w}>

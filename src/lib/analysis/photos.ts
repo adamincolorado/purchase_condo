@@ -32,6 +32,8 @@ export interface PhotoBatch {
   /** How many listing photos were attempted. */
   attempted: number;
   failed: number;
+  /** How many distinct photo addresses there were to choose from. Absent from older callers' stand-ins. */
+  available?: number;
 }
 
 const FETCH_CONCURRENCY = 6;
@@ -246,8 +248,82 @@ async function prepareOne(
 }
 
 /**
- * Prepare up to `maxPhotos` photos in listing order. Photos that cannot be
- * loaded are skipped; the caller decides what a short batch means.
+ * At most `max` of `items`, in their order. With more than that, the picks
+ * are spread evenly from the first to the last: listings order their photos
+ * room by room, so the first N of 45 would show the front rooms three times
+ * each and never reach the baths, the basement or the grounds.
+ */
+export function pickSpread<T>(items: readonly T[], max: number): T[] {
+  if (max <= 0) return [];
+  if (items.length <= max) return [...items];
+  if (max === 1) return [items[0]];
+  const picked: T[] = [];
+  const step = (items.length - 1) / (max - 1);
+  for (let i = 0; i < max; i += 1) picked.push(items[Math.round(i * step)]);
+  return picked;
+}
+
+/** Rooms whose condition decides most of what a buyer will have to spend; their photos are kept first. */
+const KEY_ROOMS: ReadonlySet<string> = new Set(["kitchen", "bathroom"]);
+
+/**
+ * Which photos to look at when a listing has more than `max`: positions in
+ * listing order, given what the listing source says each photo shows (null
+ * where it does not say).
+ *
+ * With no labels at all the picks are simply spread evenly. With labels, the
+ * lead photo is kept, then the kitchen and bathroom photos (each kind up to a
+ * third of the places), and the places that are left are dealt out one at a
+ * time to every other kind of room in turn. So every kind of room is seen,
+ * and the rooms photographed from six angles are the ones that give up
+ * photos. Within one kind of room the picks are spread evenly.
+ */
+export function pickPhotoIndexes(labels: readonly (string | null | undefined)[], max: number): number[] {
+  const all = labels.map((_, index) => index);
+  if (max <= 0) return [];
+  if (all.length <= max) return all;
+  if (!labels.some((label) => label)) return pickSpread(all, max);
+
+  // Every photo but the lead one, grouped by what it shows, in order of first appearance.
+  const groups = new Map<string, number[]>();
+  for (const index of all.slice(1)) {
+    const kind = labels[index] || "";
+    const group = groups.get(kind);
+    if (group) group.push(index);
+    else groups.set(kind, [index]);
+  }
+
+  const places = new Map<string, number>();
+  let left = max - 1;
+  const give = (kind: string, group: number[], limit: number): boolean => {
+    const has = places.get(kind) ?? 0;
+    if (left === 0 || has >= Math.min(group.length, limit)) return false;
+    places.set(kind, has + 1);
+    left -= 1;
+    return true;
+  };
+  const dealRounds = (kinds: [string, number[]][], limit: number) => {
+    for (let gave = true; gave && left > 0; ) {
+      gave = false;
+      for (const [kind, group] of kinds) gave = give(kind, group, limit) || gave;
+    }
+  };
+  const keyRooms = [...groups].filter(([kind]) => KEY_ROOMS.has(kind));
+  dealRounds(keyRooms, Math.max(1, Math.floor(max / 3)));
+  dealRounds([...groups].filter(([kind]) => !KEY_ROOMS.has(kind)), Infinity);
+  // Only when the other rooms ran out first: the key rooms beyond their third.
+  dealRounds(keyRooms, Infinity);
+
+  const picked = [0];
+  for (const [kind, group] of groups) picked.push(...pickSpread(group, places.get(kind) ?? 0));
+  return picked.sort((a, b) => a - b);
+}
+
+/**
+ * Prepare up to `maxPhotos` photos in listing order. When the listing has
+ * more, the ones looked at are chosen from across the whole set (see
+ * `pickPhotoIndexes`). Photos that cannot be loaded are skipped; the caller
+ * decides what a short batch means.
  */
 export async function preparePhotos(
   photoUrls: readonly string[],
@@ -255,6 +331,8 @@ export async function preparePhotos(
     listingId: string;
     maxPhotos?: number;
     maxEdgePx?: number;
+    /** What the source says each of `photoUrls` shows, in the same order. */
+    labels?: readonly (string | null)[];
     resolveHost?: HostResolver;
     /** Shorter overall time limit than the default, in milliseconds. */
     timeoutMs?: number;
@@ -263,8 +341,17 @@ export async function preparePhotos(
   const config = getConfig();
   const maxPhotos = options.maxPhotos ?? config.maxPhotosPerListing;
   const maxEdgePx = options.maxEdgePx ?? config.photoMaxEdgePx;
-  const wanted = [...new Set(photoUrls)].slice(0, maxPhotos);
-  if (wanted.length === 0) return { photos: [], attempted: 0, failed: 0 };
+  // Distinct addresses in listing order, each with its label when the labels line up with the list.
+  const labels = options.labels && options.labels.length === photoUrls.length ? options.labels : null;
+  const unique: string[] = [];
+  const uniqueLabels: (string | null)[] = [];
+  photoUrls.forEach((url, index) => {
+    if (unique.includes(url)) return;
+    unique.push(url);
+    uniqueLabels.push(labels ? labels[index] : null);
+  });
+  const wanted = pickPhotoIndexes(uniqueLabels, maxPhotos).map((index) => unique[index]);
+  if (wanted.length === 0) return { photos: [], attempted: 0, failed: 0, available: unique.length };
 
   const deadline = AbortSignal.timeout(Math.max(1_000, Math.min(TOTAL_TIMEOUT_MS, options.timeoutMs ?? TOTAL_TIMEOUT_MS)));
   const results = await mapLimit(wanted, FETCH_CONCURRENCY, (url) =>
@@ -293,5 +380,5 @@ export async function preparePhotos(
       (failed ? `, failed: ${failed}` : ""),
   );
 
-  return { photos, attempted: wanted.length, failed: wanted.length - photos.length };
+  return { photos, attempted: wanted.length, failed: wanted.length - photos.length, available: unique.length };
 }

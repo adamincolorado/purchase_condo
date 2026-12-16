@@ -9,6 +9,9 @@ import { MAX_FALLBACK_ZIPS, PAGE_LIMIT } from "./source";
 import {
   isSoldCall,
   json,
+  liveDetailHome,
+  livePhoto,
+  liveSearchRow,
   mockFetch,
   offset,
   realtorRow,
@@ -451,10 +454,21 @@ describe("loadListingDetails", () => {
 
   it("returns the listing unchanged on upstream failure and does not cache", async () => {
     const listing = searchListing({ id: "d5", text: null, photos: null, photoCount: 5 });
-    mockFetch(() => json({ message: "Too many requests" }, 429));
+    const { calls } = mockFetch(() => json({ message: "Too many requests" }, 429));
     const result = await loadListingDetails(listing);
     expect(result).toEqual(listing);
     expect(await getStore().get(keys.listingDetails(listing.id))).toBeNull();
+    // With no description the listing will not be analyzed, so the photos are not asked for as well.
+    expect(calls.map((call) => call.url.pathname)).toEqual(["/properties/v3/detail"]);
+  });
+
+  it("still asks for the photos when the detail request failed but the listing has some description", async () => {
+    const listing = searchListing({ id: "d5b", text: "A two-bedroom condo near the lake, with a garage and ...", photos: null, photoCount: 5 });
+    const { calls } = mockFetch((call) => (call.url.pathname.endsWith("/detail") ? new Response("down", { status: 503 }) : json({ data: { home_photos: FULL_PHOTOS } })));
+    const result = await loadListingDetails(listing);
+    expect(calls.map((call) => call.url.pathname)).toEqual(["/properties/v3/detail", "/properties/v3/get-photos"]);
+    expect(result.photos).toHaveLength(5);
+    expect(result.detailsComplete).toBe(false);
   });
 
   it("returns the listing unchanged when the detail shape is not understood", async () => {
@@ -494,5 +508,160 @@ describe("loadListingDetails", () => {
     await loadListingDetails(listing);
     await loadListingDetails({ ...listing, photoCount: 7 });
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("loadListingDetails: the live response shapes (December 2026)", () => {
+  /** A listing as the live search returns it: one photo, no description, year, fee or list date. */
+  function liveListing(options: Parameters<typeof liveSearchRow>[0] = {}): Listing {
+    const parsed = parseSearchRow(liveSearchRow({ photoCount: 6, ...options }), new Date());
+    if (!parsed.ok) throw new Error("fixture did not parse");
+    return { ...parsed.listing, location: parsed.listing.location ?? { lat: 41.7, lng: -81.2 }, distanceMiles: 1 };
+  }
+
+  it("fills in a search listing from one detail request, with no photos request", async () => {
+    const listing = liveListing();
+    expect(listing).toMatchObject({ yearBuilt: null, hoaFeeMonthly: null, listDate: null, daysOnMarket: null, description: null, detailsComplete: false });
+    expect(listing.photos).toHaveLength(1);
+
+    const { calls } = mockFetch(() => json({ data: { home: liveDetailHome() } }));
+    const enriched = await loadListingDetails(listing);
+
+    expect(calls.map((c) => c.url.pathname)).toEqual(["/properties/v3/detail"]);
+    expect(enriched).toMatchObject({
+      id: listing.id,
+      price: 159_900,
+      beds: 2,
+      baths: 1.5,
+      yearBuilt: 1996,
+      stories: 2,
+      garageSpaces: 2,
+      hoaFeeMonthly: 384,
+      taxAnnual: 2367,
+      listDate: "2026-06-26",
+      // 2026-06-26 to the day the search ran (2026-12-15).
+      daysOnMarket: 172,
+      priceReduction: 9_950,
+      lastSoldDate: "2017-02-22",
+      lastSoldPrice: 112_000,
+      valueEstimate: { value: 173_238, low: 157_400, high: 188_600, providers: 3 },
+      photoCount: 6,
+      photoLabels: ["yard", "living_room", null, "kitchen", "bathroom", null],
+      notices: [],
+      detailsComplete: true,
+    });
+    expect(enriched.address.neighborhood).toBe("Sample Creek Condominiums");
+    expect(enriched.description).toMatch(/^Move right into/);
+    expect(enriched.photos).toHaveLength(6);
+    expect(enriched.history).toHaveLength(7);
+    expect(enriched.history?.[2]).toEqual({ date: "2026-06-26", event: "Listed", price: 204_900 });
+    expect(enriched.dataSheet).toHaveLength(4);
+    expect(enriched.dataSheet?.[2]).toMatch(/^Homeowners Association: Association Fee: 384/);
+
+    // The second time comes from the cache and is the same listing.
+    expect(await loadListingDetails(listing)).toEqual(enriched);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("takes the bathroom count from the detail record, and keeps the search's when the detail has none", async () => {
+    // A search row without the full/half split says 2; the detail record says 1.5.
+    const listing = liveListing({ id: "8800000001", full: null, half: null, description: { baths: 2 } });
+    expect(listing.baths).toBe(2);
+    mockFetch(() => json({ data: { home: liveDetailHome() } }));
+    expect((await loadListingDetails(listing)).baths).toBe(1.5);
+
+    const other = liveListing({ id: "8800000002" });
+    mockFetch(() => json({ data: { home: liveDetailHome({ description: { text: "Remarks." } }) } }));
+    expect((await loadListingDetails(other)).baths).toBe(1.5);
+  });
+
+  it("does not let a detail record that has only the plain bathroom count overrule the search row's exact one", async () => {
+    // The search row's split says 2 full + 1 half; the detail record lost its quoted figure and its plain count says 3.
+    const listing = liveListing({ id: "8800000008", full: 2, half: 1 });
+    expect(listing.baths).toBe(2.5);
+    mockFetch(() => json({ data: { home: liveDetailHome({ description: { text: "Remarks.", baths: 3 } }) } }));
+    expect((await loadListingDetails(listing)).baths).toBe(2.5);
+
+    // With nothing better in the search row, the plain count still fills the gap.
+    const blank = { ...liveListing({ id: "8800000009" }), baths: null };
+    mockFetch(() => json({ data: { home: liveDetailHome({ description: { text: "Remarks.", baths: 3 } }) } }));
+    expect((await loadListingDetails(blank)).baths).toBe(3);
+  });
+
+  it("asks again when the price or the status changed since the details were saved", async () => {
+    const listing = liveListing({ id: "8800000010" });
+    const { calls } = mockFetch(() => json({ data: { home: liveDetailHome() } }));
+    await loadListingDetails(listing);
+    await loadListingDetails(listing);
+    expect(calls).toHaveLength(1);
+
+    // A price cut: the saved history and estimate describe the old price.
+    const cut = await loadListingDetails({ ...listing, price: listing.price - 5_000 });
+    expect(calls).toHaveLength(2);
+    expect(cut.detailsComplete).toBe(true);
+    // The new copy is what is saved now.
+    await loadListingDetails({ ...listing, price: listing.price - 5_000 });
+    expect(calls).toHaveLength(2);
+
+    await loadListingDetails({ ...listing, price: listing.price - 5_000, status: "pending" });
+    expect(calls).toHaveLength(3);
+  });
+
+  it("asks again for details saved without the price they were fetched at", async () => {
+    const listing = liveListing({ id: "8800000011" });
+    const { calls } = mockFetch(() => json({ data: { home: liveDetailHome() } }));
+    await loadListingDetails(listing);
+    const saved = await getStore().get<Record<string, unknown>>(keys.listingDetails(listing.id));
+    expect(saved).toMatchObject({ price: listing.price, status: listing.status });
+    const { price: _price, status: _status, ...withoutPrice } = saved!;
+    void _price;
+    void _status;
+    await getStore().set(keys.listingDetails(listing.id), withoutPrice, 60);
+    await loadListingDetails(listing);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("replaces the search row's single estimate with the providers' range, and keeps it when the detail has none", async () => {
+    const listing = liveListing({ id: "8800000003" });
+    mockFetch(() => json({ data: { home: liveDetailHome({ estimates: null }) } }));
+    expect((await loadListingDetails(listing)).valueEstimate).toEqual({ value: 173_300, low: null, high: null, providers: 1 });
+  });
+
+  it("adds what the detail record flags to what the search row flagged", async () => {
+    const listing = liveListing({ id: "8800000004", flags: { is_foreclosure: true } });
+    mockFetch(() => json({ data: { home: liveDetailHome({ flags: { is_senior_community: true, is_foreclosure: true } }) } }));
+    expect((await loadListingDetails(listing)).notices).toEqual(["Foreclosure", "55+ community"]);
+  });
+
+  it("leaves days on market unknown when the history has no listing event", async () => {
+    const listing = liveListing({ id: "8800000005" });
+    mockFetch(() => json({ data: { home: liveDetailHome({ property_history: [{ date: "2026-12-13", event_name: "Price Changed", price: 159_900 }] }) } }));
+    const enriched = await loadListingDetails(listing);
+    expect(enriched.listDate).toBeNull();
+    expect(enriched.daysOnMarket).toBeNull();
+    expect(enriched.history).toHaveLength(1);
+  });
+
+  it("drops the photo labels when the photos come from the photos endpoint instead", async () => {
+    const listing = liveListing({ id: "8800000006", photoCount: 5 });
+    const { calls } = mockFetch((call) =>
+      call.url.pathname.endsWith("/detail")
+        ? json({ data: { home: liveDetailHome({ photos: [livePhoto(1, ["kitchen", 1]), livePhoto(2, ["bathroom", 1])] }) } })
+        : json({ data: { home_photos: FULL_PHOTOS } }),
+    );
+    const enriched = await loadListingDetails(listing);
+    expect(calls.map((c) => c.url.pathname)).toEqual(["/properties/v3/detail", "/properties/v3/get-photos"]);
+    expect(enriched.photos).toHaveLength(5);
+    expect(enriched.photoLabels).toEqual([]);
+  });
+
+  it("ignores details cached in an older layout and asks again", async () => {
+    const listing = liveListing({ id: "8800000007" });
+    await getStore().set(keys.listingDetails(listing.id), { v: 1, photoCount: 6, patch: { description: "Old remarks.", photos: [], features: [] } }, 60);
+    const { calls } = mockFetch(() => json({ data: { home: liveDetailHome() } }));
+    const enriched = await loadListingDetails(listing);
+    expect(calls).toHaveLength(1);
+    expect(enriched.yearBuilt).toBe(1996);
+    expect(enriched.description).toMatch(/^Move right into/);
   });
 });

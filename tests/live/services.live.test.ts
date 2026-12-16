@@ -4,7 +4,9 @@
  *
  *   Census geocoder   always                 free, no key
  *   Overpass          always                 free, no key
- *   Listings API      with RAPIDAPI_KEY      uses a few requests of the plan's quota
+ *   Listings API      with RAPIDAPI_KEY      uses 3 requests of the plan's monthly quota (500 on the
+ *                                            free plan): the search, the sold comps and one
+ *                                            listing's details. The search is run once and shared.
  *   Claude API        with ANTHROPIC_API_KEY and LIVE_AI naming what to run:
  *                       LIVE_AI=extract      one short structured-output call (about a cent)
  *                       LIVE_AI=research     the web research for one town (roughly $0.30 to $0.80)
@@ -50,6 +52,16 @@ const hasAiKey = Boolean(config.anthropicApiKey);
 
 function show(label: string, value: unknown): void {
   console.log(`\n[live] ${label}\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}`);
+}
+
+/**
+ * The default search, run once for every check that needs listings: each run
+ * costs two requests of a small monthly quota.
+ */
+let sharedSearch: ReturnType<typeof searchListings> | undefined;
+function defaultSearch(): ReturnType<typeof searchListings> {
+  sharedSearch ??= searchListings(DEFAULT_SEARCH, { refresh: true });
+  return sharedSearch;
 }
 
 function feature(f: NearbyFeature | null | undefined): string {
@@ -129,11 +141,25 @@ describe("Overpass (live map data)", () => {
 
 describe.skipIf(!hasListingsKey)("Listings API (needs RAPIDAPI_KEY)", () => {
   it("returns condos for sale in the default search, in a shape the app understands", async () => {
-    const result = await searchListings(DEFAULT_SEARCH, { refresh: true });
+    const result = await defaultSearch();
+    const known = (pick: (listing: (typeof result.listings)[number]["listing"]) => unknown) =>
+      `${result.listings.filter(({ listing }) => pick(listing) !== null && pick(listing) !== undefined).length} of ${result.listings.length}`;
     show("Listings: summary", {
       provider: result.provider,
       found: result.listings.length,
+      comparablePool: result.poolSize,
+      skipped: result.skipped,
       warnings: result.warnings,
+      // What the search rows carry before any detail request. The rest comes with the details.
+      rowsWith: {
+        baths: known((l) => l.baths),
+        sqft: known((l) => l.sqft),
+        yearBuilt: known((l) => l.yearBuilt),
+        hoaFee: known((l) => l.hoaFeeMonthly),
+        listDate: known((l) => l.listDate),
+        lastSale: known((l) => l.lastSoldPrice),
+        valueEstimate: known((l) => l.valueEstimate),
+      },
       first: result.listings.slice(0, 3).map(({ listing }) => ({
         address: `${listing.address.line}, ${listing.address.city} ${listing.address.zip}`,
         price: listing.price,
@@ -159,8 +185,8 @@ describe.skipIf(!hasListingsKey)("Listings API (needs RAPIDAPI_KEY)", () => {
     }
   });
 
-  it("loads the full description and photos of one listing", async () => {
-    const { listings } = await searchListings(DEFAULT_SEARCH, { refresh: true });
+  it("loads the full description, photos and facts of one listing", async () => {
+    const { listings } = await defaultSearch();
     expect(listings.length).toBeGreaterThan(0);
     const before = listings[0].listing;
     const after = await loadListingDetails(before);
@@ -168,11 +194,24 @@ describe.skipIf(!hasListingsKey)("Listings API (needs RAPIDAPI_KEY)", () => {
       id: after.id,
       description: `${after.description?.length ?? 0} characters (was ${before.description?.length ?? 0})`,
       photos: `${after.photos.length} of ${after.photoCount} (was ${before.photos.length})`,
+      photoLabels: `${(after.photoLabels ?? []).filter(Boolean).length} of ${after.photos.length} photos labelled`,
       detailsComplete: after.detailsComplete,
       firstPhoto: after.photos[0] ?? null,
+      baths: `${after.baths} (was ${before.baths})`,
+      yearBuilt: after.yearBuilt,
+      hoaFeeMonthly: after.hoaFeeMonthly,
+      taxAnnual: after.taxAnnual,
+      listDate: after.listDate,
+      daysOnMarket: after.daysOnMarket,
+      lastSale: after.lastSoldPrice ? `${after.lastSoldPrice} on ${after.lastSoldDate}` : null,
+      valueEstimate: after.valueEstimate ?? null,
+      notices: after.notices ?? [],
+      history: (after.history ?? []).slice(0, 6),
+      dataSheetLines: (after.dataSheet ?? []).length,
     });
     expect(after.detailsComplete, "the detail request failed or came back in an unexpected shape; look for [listings:realtor] lines").toBe(true);
     expect(after.photos.length).toBeGreaterThan(0);
+    expect(after.description?.length ?? 0, "the detail record had no description text").toBeGreaterThan(0);
   });
 });
 
@@ -218,7 +257,7 @@ describe.skipIf(!hasAiKey || !hasListingsKey || !liveAi.has("analysis"))(
   "Claude API: property analysis with photos (LIVE_AI=analysis, needs RAPIDAPI_KEY)",
   () => {
     it("analyzes the first listing of the default search", async () => {
-      const { listings } = await searchListings(DEFAULT_SEARCH, { refresh: true });
+      const { listings } = await defaultSearch();
       expect(listings.length).toBeGreaterThan(0);
       const item = listings[0];
       const listing = await loadListingDetails(item.listing);

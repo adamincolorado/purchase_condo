@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { FIXTURE_SAFETY, FIXTURE_STATUS_DEMO, FIXTURE_STATUS_LIVE } from "../../src/fixtures";
+import { FIXTURE_SAFETY, FIXTURE_SEARCH, FIXTURE_STATUS_DEMO, FIXTURE_STATUS_LIVE, fixtureAnalysisFor } from "../../src/fixtures";
 import type { AppStatus, SafetyAssessment } from "../../src/lib/types";
 import { mockApi, type MockOptions } from "./mock-api";
 
@@ -347,6 +347,104 @@ test("property detail shows the labelled strengths and weaknesses and photo refe
   await expect(dialog.getByText("About this analysis")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
+});
+
+test("facts missing from the search copy come from the analysis's listing", async ({ page }: { page: Page }) => {
+  const id = "sample:fx-8";
+  const full = FIXTURE_SEARCH.listings.find((i) => i.listing.id === id)!;
+  const thin = { ...full, listing: { ...full.listing, yearBuilt: null, hoaFeeMonthly: null, taxAnnual: null, description: null } };
+  const listings = FIXTURE_SEARCH.listings.map((i) => (i.listing.id === id ? thin : i));
+  const enriched = {
+    ...fixtureAnalysisFor(thin),
+    listing: {
+      ...full.listing,
+      yearBuilt: 1987,
+      hoaFeeMonthly: 412,
+      taxAnnual: 2900,
+      description: "Detail description from the full listing record.",
+      lastSoldDate: "2017-02-22",
+      lastSoldPrice: 112_000,
+      valueEstimate: { value: 173_000, low: 157_400, high: 188_600, providers: 3 },
+      history: [
+        { date: "2026-11-02", event: "Listed", price: 214_000 },
+        { date: "2017-02-22", event: "Sold", price: 112_000 },
+      ],
+      notices: ["55+ community"],
+      dataSheet: ["Heating: gas; forced air", "HOA covers: water; <b>trash</b>"],
+    },
+  };
+  const api = await mockApi(page, { delays: FAST, listings });
+  await page.route("**/api/analyze", async (route) => {
+    const body = route.request().postDataJSON() as { item: { listing: { id: string } } };
+    if (body.item.listing.id !== id) return route.fallback();
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ analysis: enriched, cached: false }) });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await settle(page);
+  expect(api.calls.search).toBeGreaterThan(0);
+
+  const card = page.locator(`[data-listing="${id}"]`);
+  await expect(card.getByText("Built 1987")).toBeVisible();
+  await expect(card.getByText("$412")).toBeVisible();
+  await expect(card.getByText("55+ community")).toBeVisible();
+
+  await card.getByRole("button", { name: /7720 Gulf Stream Way #B6/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("1987")).toBeVisible();
+  await expect(dialog.getByText("$412/mo")).toBeVisible();
+  await expect(dialog.getByText("$2,900/yr")).toBeVisible();
+  await expect(dialog.getByText("Detail description from the full listing record.")).toBeVisible();
+  await expect(dialog.getByText("$112,000, Feb 22, 2017")).toBeVisible();
+  await expect(dialog.getByText("$173,000")).toBeVisible();
+  await expect(dialog.getByText("$157,400 to $188,600, 3 providers")).toBeVisible();
+  await expect(dialog.getByTestId("listing-notices").getByText("55+ community")).toBeVisible();
+  const history = dialog.getByTestId("price-history");
+  await expect(history.getByRole("row")).toHaveCount(3);
+  await expect(history.getByText("Nov 2, 2026")).toBeVisible();
+  // The search copy has no history, so the table says which day's record it is.
+  await expect(dialog.getByTestId("price-history-as-of")).toContainText("As recorded when this listing was analyzed");
+  const sheet = dialog.getByTestId("data-sheet");
+  await expect(sheet.getByText("Listing data sheet (2 lines)")).toBeVisible();
+  await sheet.getByText("Listing data sheet").click();
+  await expect(sheet.getByText("HOA covers: water; <b>trash</b>")).toBeVisible();
+  await expect(dialog.getByTestId("earlier-analysis-note")).toHaveCount(0);
+});
+
+test("an analysis from the earlier version says so, shows its photo figures and can be redone", async ({ page }: { page: Page }) => {
+  const id = "sample:fx-8";
+  const item = FIXTURE_SEARCH.listings.find((i) => i.listing.id === id)!;
+  const earlier = {
+    ...fixtureAnalysisFor(item),
+    listing: { ...item.listing, photoCount: 31 },
+    method: "claude",
+    model: "claude-opus-5-5",
+    promptVersion: "analysis-v1",
+    photosFailed: 2,
+    photoLargestEdgePx: 1536,
+  };
+  const redone = { ...earlier, promptVersion: "analysis-v2", analyzedAt: new Date(Date.parse(earlier.analyzedAt) + 60_000).toISOString() };
+  await mockApi(page, { delays: FAST });
+  const forced: boolean[] = [];
+  await page.route("**/api/analyze", async (route) => {
+    const body = route.request().postDataJSON() as { item: { listing: { id: string } }; force?: boolean };
+    if (body.item.listing.id !== id) return route.fallback();
+    forced.push(body.force === true);
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ analysis: body.force ? redone : earlier, cached: false }) });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await settle(page);
+
+  await page.locator(`[data-listing="${id}"]`).getByRole("button", { name: /7720 Gulf Stream Way #B6/ }).click();
+  const dialog = page.getByRole("dialog");
+  const photos = dialog.getByTestId("photos-reviewed");
+  await expect(photos).toContainText(`of 31 in the listing; 2 could not be loaded; largest 1,536 px`);
+  const note = dialog.getByTestId("earlier-analysis-note");
+  await expect(note).toContainText("earlier version of the app");
+  await note.getByRole("button", { name: "Analyze again" }).click();
+  await expect(note).toHaveCount(0);
+  expect(forced).toEqual([false, true]);
 });
 
 test("search failure shows an error with a retry", async ({ page }: { page: Page }) => {

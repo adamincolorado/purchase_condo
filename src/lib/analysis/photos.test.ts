@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAppEnv } from "../testing/factories";
-import { isFetchablePhotoUrl, isPublicAddress, preparePhotos, type HostResolver } from "./photos";
+import { isFetchablePhotoUrl, isPublicAddress, pickPhotoIndexes, pickSpread, preparePhotos, type HostResolver } from "./photos";
 
 const PUBLIC_IP = "93.184.216.34";
 
@@ -32,7 +32,10 @@ const redirect = (location: string | null, status = 302) =>
 
 const resolvesPublic: HostResolver = async () => [PUBLIC_IP];
 
-async function prepare(urls: string[], options: { maxPhotos?: number; maxEdgePx?: number; resolveHost?: HostResolver } = {}) {
+async function prepare(
+  urls: string[],
+  options: { maxPhotos?: number; maxEdgePx?: number; resolveHost?: HostResolver; labels?: (string | null)[] } = {},
+) {
   return preparePhotos(urls, { listingId: "test:1", resolveHost: resolvesPublic, ...options });
 }
 
@@ -187,10 +190,154 @@ describe("isPublicAddress", () => {
 
 // ---------------------------------------------------------------------------
 
+describe("pickSpread", () => {
+  const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+
+  it("returns everything, in order, when there is no more than the limit", () => {
+    expect(pickSpread(["a", "b", "c"], 3)).toEqual(["a", "b", "c"]);
+    expect(pickSpread(["a", "b"], 10)).toEqual(["a", "b"]);
+    expect(pickSpread([], 4)).toEqual([]);
+  });
+
+  it("returns a copy, not the list it was given", () => {
+    const items = ["a", "b"];
+    expect(pickSpread(items, 5)).not.toBe(items);
+  });
+
+  it("returns nothing for a limit of zero or less", () => {
+    expect(pickSpread(["a", "b"], 0)).toEqual([]);
+    expect(pickSpread(["a", "b"], -3)).toEqual([]);
+  });
+
+  it("a limit of one is the first item (the listing's lead photo)", () => {
+    expect(pickSpread(range(9), 1)).toEqual([0]);
+  });
+
+  it("always includes the first and the last, evenly spaced between", () => {
+    expect(pickSpread(range(5), 3)).toEqual([0, 2, 4]);
+    expect(pickSpread(range(31), 4)).toEqual([0, 10, 20, 30]);
+    expect(pickSpread(range(45), 2)).toEqual([0, 44]);
+  });
+
+  it.each([
+    [13, 12],
+    [31, 12],
+    [45, 12],
+    [100, 12],
+    [7, 6],
+    [1000, 25],
+  ])("picks exactly the limit from %i items (limit %i): distinct, in order", (count, max) => {
+    const picked = pickSpread(range(count), max);
+    expect(picked).toHaveLength(max);
+    expect(new Set(picked).size).toBe(max);
+    expect([...picked].sort((a, b) => a - b)).toEqual(picked);
+    expect(picked[0]).toBe(0);
+    expect(picked.at(-1)).toBe(count - 1);
+  });
+
+  it("leaves no long run unvisited: neighbors are at most one step apart", () => {
+    const picked = pickSpread(range(45), 12);
+    const gaps = picked.slice(1).map((value, i) => value - picked[i]);
+    expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("pickPhotoIndexes", () => {
+  const none = (n: number): null[] => Array.from({ length: n }, () => null);
+  /** "3 living_room, 1 -, 2 kitchen" -> one label per photo ("-" is a photo without a label). */
+  const labels = (spec: string): (string | null)[] =>
+    spec.split(",").flatMap((part) => {
+      const [count, label] = part.trim().split(" ");
+      return Array.from({ length: Number(count) }, () => (label === "-" ? null : label));
+    });
+
+  it("returns every position when there is no more than the limit, and nothing for a limit of zero", () => {
+    expect(pickPhotoIndexes(labels("1 yard, 2 kitchen"), 3)).toEqual([0, 1, 2]);
+    expect(pickPhotoIndexes(labels("1 yard, 2 kitchen"), 10)).toEqual([0, 1, 2]);
+    expect(pickPhotoIndexes([], 5)).toEqual([]);
+    expect(pickPhotoIndexes(labels("4 kitchen"), 0)).toEqual([]);
+    expect(pickPhotoIndexes(labels("4 kitchen"), -1)).toEqual([]);
+  });
+
+  it("without any label, spreads the picks evenly from the first photo to the last", () => {
+    expect(pickPhotoIndexes(none(31), 4)).toEqual([0, 10, 20, 30]);
+    expect(pickPhotoIndexes([undefined, undefined, undefined, undefined, undefined], 3)).toEqual([0, 2, 4]);
+    expect(pickPhotoIndexes(["", "", "", "", ""], 3)).toEqual([0, 2, 4]);
+  });
+
+  it("keeps the lead photo and every kitchen and bathroom photo, and thins the rooms with the most photos", () => {
+    // The shape of a real 31-photo condo listing.
+    const listing = labels(
+      "1 yard, 3 living_room, 1 -, 3 dining_room, 2 kitchen, 2 dining_room, 1 bathroom, 1 laundry_room, 3 living_room, 2 -, 2 bathroom, 1 -, 3 bedroom, 1 -, 2 bedroom, 1 house_view, 2 porch",
+    );
+    expect(listing).toHaveLength(31);
+    const picked = pickPhotoIndexes(listing, 24);
+    expect(picked).toEqual([0, 1, 3, 4, 5, 7, 8, 9, 11, 12, 13, 14, 16, 17, 19, 20, 21, 22, 24, 25, 27, 28, 29, 30]);
+    const dropped = listing.map((label, index) => (picked.includes(index) ? null : (label ?? "-"))).filter((label) => label !== null);
+    expect(dropped.sort()).toEqual(["-", "bedroom", "bedroom", "dining_room", "dining_room", "living_room", "living_room"]);
+  });
+
+  it("shows every kind of room at least once when there are places for all of them", () => {
+    const listing = labels("6 house_view, 9 living_room, 1 kitchen, 1 bathroom, 8 bedroom, 1 basement, 1 -, 1 garage, 12 yard");
+    const picked = pickPhotoIndexes(listing, 12);
+    expect(picked).toHaveLength(12);
+    const seen = new Set(picked.map((index) => listing[index] ?? "-"));
+    expect([...seen].sort()).toEqual(["-", "basement", "bathroom", "bedroom", "garage", "house_view", "kitchen", "living_room", "yard"]);
+  });
+
+  it("limits each key room to a third of the places while other rooms still have photos", () => {
+    const listing = labels("1 house_view, 20 kitchen, 20 bathroom, 20 bedroom");
+    const picked = pickPhotoIndexes(listing, 12);
+    const count = (label: string) => picked.filter((index) => listing[index] === label).length;
+    expect(picked).toHaveLength(12);
+    expect(picked[0]).toBe(0);
+    expect(count("kitchen")).toBe(4);
+    expect(count("bathroom")).toBe(4);
+    expect(count("bedroom")).toBe(3);
+  });
+
+  it("gives key rooms the places the other rooms could not use", () => {
+    const listing = labels("1 house_view, 20 kitchen, 2 bedroom");
+    const picked = pickPhotoIndexes(listing, 12);
+    expect(picked).toHaveLength(12);
+    expect(picked.filter((index) => listing[index] === "kitchen")).toHaveLength(9);
+    expect(picked.filter((index) => listing[index] === "bedroom")).toHaveLength(2);
+  });
+
+  it("a limit of one is the lead photo, whatever the labels", () => {
+    expect(pickPhotoIndexes(labels("1 yard, 3 kitchen, 3 bathroom"), 1)).toEqual([0]);
+    expect(pickPhotoIndexes(labels("3 kitchen, 3 bathroom"), 1)).toEqual([0]);
+  });
+
+  it("with very few places, kitchens and bathrooms take turns", () => {
+    const listing = labels("1 yard, 3 living_room, 3 kitchen, 3 bathroom");
+    const picked = pickPhotoIndexes(listing, 3);
+    expect(picked.map((index) => listing[index])).toEqual(["yard", "kitchen", "bathroom"]);
+  });
+
+  it.each([
+    [5, 4],
+    [31, 24],
+    [50, 24],
+    [50, 12],
+    [200, 40],
+    [9, 2],
+  ])("picks exactly the limit: %i photos, limit %i, distinct and in listing order", (count, max) => {
+    const kinds = ["house_view", "living_room", null, "kitchen", "bathroom", "bedroom", null, "yard"];
+    const listing = Array.from({ length: count }, (_, i) => kinds[(i * 7 + Math.floor(i / 3)) % kinds.length]);
+    const picked = pickPhotoIndexes(listing, max);
+    expect(picked).toHaveLength(max);
+    expect(new Set(picked).size).toBe(max);
+    expect([...picked].sort((a, b) => a - b)).toEqual(picked);
+    expect(picked[0]).toBe(0);
+    expect(picked.every((index) => Number.isInteger(index) && index >= 0 && index < count)).toBe(true);
+  });
+});
+
 describe("preparePhotos: happy path and ordering", () => {
   it("returns nothing for no URLs and never fetches", async () => {
     const { calls } = stubFetch(() => ok(jpeg));
-    expect(await prepare([])).toEqual({ photos: [], attempted: 0, failed: 0 });
+    expect(await prepare([])).toEqual({ photos: [], attempted: 0, failed: 0, available: 0 });
     expect(calls).toHaveLength(0);
   });
 
@@ -238,13 +385,50 @@ describe("preparePhotos: happy path and ordering", () => {
     expect(urls().filter((u) => u.endsWith("/1.jpg"))).toHaveLength(1);
   });
 
-  it("drops anything beyond maxPhotos, counting after de-duplication", async () => {
+  it("with more photos than maxPhotos, picks across the whole set, counting after de-duplication", async () => {
     const { urls } = stubFetch(() => ok(jpeg));
     const input = ["a", "a", "b", "c", "d", "e"].map((n) => `https://p.example.com/${n}.jpg`);
     const batch = await prepare(input, { maxPhotos: 3 });
-    expect(batch.photos.map((p) => p.url.slice(-5))).toEqual(["a.jpg", "b.jpg", "c.jpg"]);
+    expect(batch.photos.map((p) => p.url.slice(-5))).toEqual(["a.jpg", "c.jpg", "e.jpg"]);
     expect(batch.attempted).toBe(3);
+    expect(batch.available).toBe(5);
     expect(urls()).toHaveLength(3);
+  });
+
+  it("reports how many distinct photos there were to choose from", async () => {
+    stubFetch(() => ok(jpeg));
+    const few = await prepare(["a", "b", "a"].map((n) => `https://p.example.com/${n}.jpg`), { maxPhotos: 5 });
+    expect(few).toMatchObject({ attempted: 2, failed: 0, available: 2 });
+    const many = await prepare(Array.from({ length: 31 }, (_, i) => `https://p.example.com/${i}.jpg`), { maxPhotos: 4 });
+    expect(many).toMatchObject({ attempted: 4, failed: 0, available: 31 });
+    expect(many.photos.map((p) => p.url)).toEqual([0, 10, 20, 30].map((i) => `https://p.example.com/${i}.jpg`));
+  });
+
+  it("uses the photo labels to decide which photos to look at", async () => {
+    const { urls } = stubFetch(() => ok(jpeg));
+    const names = ["front", "living1", "living2", "living3", "kitchen", "bath", "bed1", "bed2"];
+    const labels = ["house_view", "living_room", "living_room", "living_room", "kitchen", "bathroom", "bedroom", "bedroom"];
+    const batch = await prepare(names.map((n) => `https://p.example.com/${n}.jpg`), { maxPhotos: 5, labels });
+    const picked = batch.photos.map((p) => p.url.replace("https://p.example.com/", "").replace(".jpg", ""));
+    expect(picked).toEqual(["front", "living1", "kitchen", "bath", "bed1"]);
+    expect(batch).toMatchObject({ attempted: 5, failed: 0, available: 8 });
+    expect(urls()).toHaveLength(5);
+  });
+
+  it("keeps each label with its photo when duplicate addresses are dropped", async () => {
+    stubFetch(() => ok(jpeg));
+    const names = ["front", "front", "living1", "living2", "living3", "kitchen"];
+    const labels = ["house_view", "house_view", "living_room", "living_room", "living_room", "kitchen"];
+    const batch = await prepare(names.map((n) => `https://p.example.com/${n}.jpg`), { maxPhotos: 3, labels });
+    expect(batch.photos.map((p) => p.url.slice("https://p.example.com/".length))).toEqual(["front.jpg", "living1.jpg", "kitchen.jpg"]);
+    expect(batch.available).toBe(5);
+  });
+
+  it("ignores labels that do not line up with the photo list", async () => {
+    stubFetch(() => ok(jpeg));
+    const input = ["a", "b", "c", "d", "e"].map((n) => `https://p.example.com/${n}.jpg`);
+    const batch = await prepare(input, { maxPhotos: 3, labels: ["kitchen", "kitchen"] });
+    expect(batch.photos.map((p) => p.url.slice(-5))).toEqual(["a.jpg", "c.jpg", "e.jpg"]);
   });
 
   it("uses MAX_PHOTOS_PER_LISTING when maxPhotos is not given", async () => {
@@ -256,7 +440,7 @@ describe("preparePhotos: happy path and ordering", () => {
 
   it("maxPhotos of 0 fetches nothing", async () => {
     const { calls } = stubFetch(() => ok(jpeg));
-    expect(await prepare(["https://p.example.com/a.jpg"], { maxPhotos: 0 })).toEqual({ photos: [], attempted: 0, failed: 0 });
+    expect(await prepare(["https://p.example.com/a.jpg"], { maxPhotos: 0 })).toEqual({ photos: [], attempted: 0, failed: 0, available: 1 });
     expect(calls).toHaveLength(0);
   });
 
@@ -293,14 +477,14 @@ describe("preparePhotos: failures are per photo", () => {
   it("reports every photo failed without throwing", async () => {
     stubFetch(() => new Response("gone", { status: 410 }));
     const batch = await prepare(["https://p.example.com/1.jpg", "https://p.example.com/2.jpg"]);
-    expect(batch).toEqual({ photos: [], attempted: 2, failed: 2 });
+    expect(batch).toEqual({ photos: [], attempted: 2, failed: 2, available: 2 });
   });
 
   it("does not fetch relative demo paths", async () => {
     const { calls } = stubFetch(() => ok(jpeg));
     const batch = await prepare(["/demo/photos/exterior-a.svg"]);
     expect(calls).toHaveLength(0);
-    expect(batch).toEqual({ photos: [], attempted: 1, failed: 1 });
+    expect(batch).toEqual({ photos: [], attempted: 1, failed: 1, available: 1 });
   });
 });
 
