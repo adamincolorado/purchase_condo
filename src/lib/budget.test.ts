@@ -135,6 +135,28 @@ describe("failing closed", () => {
     expect(await dailyBudgetUsed("safety", DAY)).toBe(0);
   });
 
+  it("says a store only counts once the deployment was built with it connected", async () => {
+    vi.stubEnv("VERCEL", "1");
+    const error = await reserveDailyBudget("analysis", DAY).catch((e) => e);
+    expect(error.message).toMatch(/connect it to this project/);
+    expect(error.message).toMatch(/redeploy/);
+    expect(error.message).toMatch(/before it was built/);
+  });
+
+  it("names what is wrong with the Redis settings when a store is half set up", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("KV_REST_API_URL", "https://half-set.upstash.io");
+    const error = await reserveDailyBudget("analysis", DAY).catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.code).toBe("not_configured");
+    expect(error.message).toMatch(/KV_REST_API_URL is set but KV_REST_API_TOKEN is missing/);
+    expect(error.message).toMatch(/Settings > Environment Variables/);
+    expect(error.message).toContain("ALLOW_UNSAVED_RESULTS=1");
+    // The usual advice would be wrong here: a store is already there.
+    expect(error.message).not.toMatch(/Add Upstash Redis/);
+    expect(error.message).not.toContain("half-set");
+  });
+
   it("allows them on Vercel with the explicit override", async () => {
     vi.stubEnv("VERCEL", "1");
     vi.stubEnv("ALLOW_UNSAVED_RESULTS", "1");

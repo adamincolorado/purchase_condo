@@ -46,6 +46,8 @@ export interface ServerConfig {
   listingsProvider: ProviderId | undefined;
   redisUrl: string | undefined;
   redisToken: string | undefined;
+  /** What is wrong when Redis settings are present but no store can be used (shown to the owner). */
+  redisProblem: string | undefined;
   appPassword: string | undefined;
   appSecret: string | undefined;
   overpassUrls: string[];
@@ -92,9 +94,90 @@ function rapidApiHost(): { host: string; rejected?: string } {
   return { host: DEFAULT_RAPIDAPI_HOST, rejected: raw };
 }
 
+/**
+ * The two documented names for the store's REST address and token: the
+ * Upstash integration on Vercel injects the KV_* pair, a store created at
+ * Upstash itself uses the UPSTASH_* pair.
+ */
+const REDIS_NAME_PAIRS = [
+  ["KV_REST_API_URL", "KV_REST_API_TOKEN"],
+  ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"],
+] as const;
+
+interface RedisPair {
+  /** Name of the variable that holds the address. */
+  name: string;
+  url: string;
+  token: string;
+}
+
+function httpsHost(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" ? parsed.hostname.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The same address-and-token pair under other names. Vercel puts a prefix in
+ * front when one is chosen while connecting the store, or when a name is
+ * already taken ("STORAGE_KV_REST_API_URL", "USERS_REST_API_URL"). Only names
+ * of those shapes count, and the bare "_REST_API" form (which other services
+ * could use too) only with an address that is clearly a Redis REST endpoint.
+ */
+function prefixedRedisPairs(): RedisPair[] {
+  const pairs = new Map<string, RedisPair>();
+  for (const name of Object.keys(process.env).sort()) {
+    if (!name.endsWith("_URL")) continue;
+    const stem = name.slice(0, -"_URL".length);
+    const sameFamily = /^.+_(?:KV_REST_API|UPSTASH_REDIS_REST)$/.test(stem);
+    if (!sameFamily && !/^.+_REST_API$/.test(stem)) continue;
+    const url = env(name);
+    const token = env(`${stem}_TOKEN`);
+    const host = url ? httpsHost(url) : null;
+    if (!url || !token || !host) continue;
+    if (!sameFamily && !/\.(?:upstash\.io|kv\.vercel-storage\.com)$/.test(host)) continue;
+    // One store connected under two names is still one store.
+    const key = `${url}\n${token}`;
+    if (!pairs.has(key)) pairs.set(key, { name, url, token });
+  }
+  return [...pairs.values()];
+}
+
+/**
+ * Where results are saved: the Redis REST address and token, or what stands
+ * in the way. An address and its token always come from the same pair of
+ * names, never one from each, so they belong to the same store.
+ */
+function redisSettings(): { url?: string; token?: string; problem?: string } {
+  for (const [urlName, tokenName] of REDIS_NAME_PAIRS) {
+    const url = env(urlName);
+    const token = env(tokenName);
+    if (url && token) return { url, token };
+  }
+  const prefixed = prefixedRedisPairs();
+  if (prefixed.length === 1) return { url: prefixed[0].url, token: prefixed[0].token };
+  if (prefixed.length > 1) {
+    const names = prefixed.slice(0, 3).map((pair) => pair.name).join(", ");
+    return {
+      problem:
+        `More than one Redis store is connected to this project (${names}${prefixed.length > 3 ? ", ..." : ""}), so the app cannot tell which to use. ` +
+        "Set KV_REST_API_URL and KV_REST_API_TOKEN to the address and token of the one it should use.",
+    };
+  }
+  for (const [urlName, tokenName] of REDIS_NAME_PAIRS) {
+    if (env(urlName)) return { problem: `${urlName} is set but ${tokenName} is missing; the store needs both.` };
+    if (env(tokenName)) return { problem: `${tokenName} is set but ${urlName} is missing; the store needs both.` };
+  }
+  return {};
+}
+
 export function getConfig(): ServerConfig {
   const provider = env("LISTINGS_PROVIDER");
   const listingsHost = rapidApiHost();
+  const redis = redisSettings();
   const geoSource = env("GEO_SOURCE");
   const overpass = (env("OVERPASS_URLS") ?? "")
     .split(",")
@@ -110,10 +193,9 @@ export function getConfig(): ServerConfig {
     rapidApiHost: listingsHost.host,
     rapidApiHostRejected: listingsHost.rejected,
     listingsProvider: provider === "realtor" || provider === "sample" ? provider : undefined,
-    // The Upstash integration on Vercel injects the KV_* names; a store created
-    // directly at Upstash uses the UPSTASH_* names. Accept both.
-    redisUrl: env("KV_REST_API_URL") ?? env("UPSTASH_REDIS_REST_URL"),
-    redisToken: env("KV_REST_API_TOKEN") ?? env("UPSTASH_REDIS_REST_TOKEN"),
+    redisUrl: redis.url,
+    redisToken: redis.token,
+    redisProblem: redis.problem,
     appPassword: env("APP_PASSWORD"),
     appSecret: env("APP_SECRET"),
     // An override with no usable https entry falls back to the defaults.

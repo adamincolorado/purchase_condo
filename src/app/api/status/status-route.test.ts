@@ -284,6 +284,30 @@ describe("GET /api/status: paid AI calls with nowhere to save results", () => {
     expect(body.warnings.some((w) => REDIS_WARNING.test(w))).toBe(false);
   });
 
+  it("names a half-set Redis pair as the reason, without showing its address", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("KV_REST_API_URL", "https://half-set.upstash.io");
+    realKeys();
+    const { body, text } = await status();
+    expect(body.ai.blockedReason).toMatch(/switched off/);
+    expect(body.ai.blockedReason).toMatch(/KV_REST_API_URL is set but KV_REST_API_TOKEN is missing/);
+    expect(body.store).toEqual({ kind: "memory", persistent: false });
+    expect(text).not.toContain("half-set");
+  });
+
+  it("names a half-set Redis pair in the setup warning when AI is not the issue", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("KV_REST_API_TOKEN", "dummy-token-value");
+    vi.stubEnv("RAPIDAPI_KEY", "dummy-rapid");
+    vi.stubEnv("APP_PASSWORD", "dummy-password");
+    const { body, text } = await status();
+    const redis = body.warnings.filter((w) => /KV_REST_API/.test(w));
+    expect(redis).toHaveLength(1);
+    expect(redis[0]).toMatch(/KV_REST_API_TOKEN is set but KV_REST_API_URL is missing/);
+    expect(redis[0]).toMatch(/nothing is remembered between visits/);
+    expect(text).not.toContain("dummy-token-value");
+  });
+
   it("is not blocked once ALLOW_UNSAVED_RESULTS is on, but warns what that costs", async () => {
     vi.stubEnv("VERCEL", "1");
     vi.stubEnv("ALLOW_UNSAVED_RESULTS", "1");

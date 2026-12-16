@@ -38,7 +38,9 @@ const status = route("status", async () => {
     warnings.push(
       config.allowUnsavedResults && aiConfigured
         ? "ALLOW_UNSAVED_RESULTS is on and no Redis store is connected: area research and analyses are only remembered by this browser, so the same work can be paid for again after a redeploy or from another device, and the daily AI limits are not reliable. Add Upstash Redis from the Vercel Marketplace (Storage tab)."
-        : "No Redis store is connected, so nothing is remembered between visits. Add Upstash Redis from the Vercel Marketplace (Storage tab).",
+        : config.redisProblem
+          ? `${config.redisProblem} Until that is corrected nothing is remembered between visits.`
+          : "No Redis store is connected, so nothing is remembered between visits. Add Upstash Redis from the Vercel Marketplace (Storage tab).",
     );
   }
   if (!config.appPassword && config.isVercel && (aiConfigured || config.rapidApiKey)) {

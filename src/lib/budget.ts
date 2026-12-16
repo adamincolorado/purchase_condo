@@ -67,9 +67,14 @@ export function paidCallsBlockedReason(
   store: Pick<Store, "persistent"> = getStore(),
 ): string | null {
   if (!config.isVercel || store.persistent || config.allowUnsavedResults) return null;
+  // A store that was added after this deployment was built is the usual cause, so say that too.
+  const fix = config.redisProblem
+    ? `${config.redisProblem} Correct that in Vercel under Settings > Environment Variables and redeploy.`
+    : "Add Upstash Redis from the Vercel Marketplace (Storage tab) and connect it to this project, then redeploy: " +
+      "a deployment only sees a store that was connected before it was built.";
   return (
     "AI research and analysis are switched off because this deployment has nowhere to save results, so every search would pay for the same work again. " +
-    "Add the Upstash Redis integration from the Vercel Marketplace (Storage tab) and redeploy. To run without saved results anyway, set ALLOW_UNSAVED_RESULTS=1."
+    `${fix} To run without saved results anyway, set ALLOW_UNSAVED_RESULTS=1.`
   );
 }
 

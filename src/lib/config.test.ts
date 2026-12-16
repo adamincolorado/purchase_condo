@@ -154,30 +154,154 @@ describe("numeric clamping", () => {
 });
 
 describe("Redis env name families", () => {
+  // Names Vercel can give the same pair; removed again after each test.
+  const extra: string[] = [];
+  const set = (name: string, value: string) => {
+    extra.push(name);
+    process.env[name] = value;
+  };
+  afterEach(() => {
+    for (const name of extra.splice(0)) delete process.env[name];
+  });
+
   it("accepts the KV_* names (Vercel integration)", () => {
     process.env.KV_REST_API_URL = "https://kv.test";
     process.env.KV_REST_API_TOKEN = "kv-token";
-    expect(getConfig()).toMatchObject({ redisUrl: "https://kv.test", redisToken: "kv-token" });
+    expect(getConfig()).toMatchObject({ redisUrl: "https://kv.test", redisToken: "kv-token", redisProblem: undefined });
     expect(hasPersistentRedis()).toBe(true);
   });
 
   it("accepts the UPSTASH_* names", () => {
     process.env.UPSTASH_REDIS_REST_URL = "https://up.test";
     process.env.UPSTASH_REDIS_REST_TOKEN = "up-token";
-    expect(getConfig()).toMatchObject({ redisUrl: "https://up.test", redisToken: "up-token" });
+    expect(getConfig()).toMatchObject({ redisUrl: "https://up.test", redisToken: "up-token", redisProblem: undefined });
     expect(hasPersistentRedis()).toBe(true);
   });
 
-  it("prefers KV_* over UPSTASH_* per variable", () => {
+  it("prefers the KV_* pair when both pairs are complete", () => {
+    process.env.KV_REST_API_URL = "https://kv.test";
+    process.env.KV_REST_API_TOKEN = "kv-token";
+    process.env.UPSTASH_REDIS_REST_URL = "https://up.test";
+    process.env.UPSTASH_REDIS_REST_TOKEN = "up-token";
+    expect(getConfig()).toMatchObject({ redisUrl: "https://kv.test", redisToken: "kv-token" });
+  });
+
+  it("takes the address and the token from the same pair, never one from each", () => {
     process.env.KV_REST_API_URL = "https://kv.test";
     process.env.UPSTASH_REDIS_REST_URL = "https://up.test";
     process.env.UPSTASH_REDIS_REST_TOKEN = "up-token";
-    expect(getConfig()).toMatchObject({ redisUrl: "https://kv.test", redisToken: "up-token" });
+    expect(getConfig()).toMatchObject({ redisUrl: "https://up.test", redisToken: "up-token", redisProblem: undefined });
   });
 
-  it("requires both url and token", () => {
+  it("requires both url and token, and says which one is missing", () => {
     process.env.KV_REST_API_URL = "https://kv.test";
     expect(hasPersistentRedis()).toBe(false);
+    expect(getConfig()).toMatchObject({ redisUrl: undefined, redisToken: undefined });
+    expect(getConfig().redisProblem).toMatch(/KV_REST_API_URL is set but KV_REST_API_TOKEN is missing/);
+
+    delete process.env.KV_REST_API_URL;
+    process.env.UPSTASH_REDIS_REST_TOKEN = "up-token";
+    expect(hasPersistentRedis()).toBe(false);
+    expect(getConfig().redisProblem).toMatch(/UPSTASH_REDIS_REST_TOKEN is set but UPSTASH_REDIS_REST_URL is missing/);
+  });
+
+  it("reports no problem when nothing about Redis is set", () => {
+    expect(getConfig()).toMatchObject({ redisUrl: undefined, redisToken: undefined, redisProblem: undefined });
+  });
+
+  it("never puts an address or a token into the problem text", () => {
+    process.env.KV_REST_API_URL = "https://secret-host.upstash.io";
+    expect(getConfig().redisProblem).not.toContain("secret-host");
+    delete process.env.KV_REST_API_URL;
+    process.env.KV_REST_API_TOKEN = "secret-token-value";
+    expect(getConfig().redisProblem).not.toContain("secret-token-value");
+  });
+
+  describe("the same pair under a prefix", () => {
+    it("is found for the KV_* names", () => {
+      set("STORAGE_KV_REST_API_URL", "https://kv.test");
+      set("STORAGE_KV_REST_API_TOKEN", "kv-token");
+      expect(getConfig()).toMatchObject({ redisUrl: "https://kv.test", redisToken: "kv-token", redisProblem: undefined });
+      expect(hasPersistentRedis()).toBe(true);
+    });
+
+    it("is found for the UPSTASH_* names", () => {
+      set("CACHE_UPSTASH_REDIS_REST_URL", "https://up.test");
+      set("CACHE_UPSTASH_REDIS_REST_TOKEN", "up-token");
+      expect(getConfig()).toMatchObject({ redisUrl: "https://up.test", redisToken: "up-token", redisProblem: undefined });
+    });
+
+    it("is found where the prefix replaces KV, but only for a Redis REST address", () => {
+      set("WORDPRESS_REST_API_URL", "https://blog.example.com/wp-json");
+      set("WORDPRESS_REST_API_TOKEN", "wp-token");
+      expect(hasPersistentRedis()).toBe(false);
+      expect(getConfig().redisProblem).toBeUndefined();
+
+      set("USERS_REST_API_URL", "https://calm-cat-12345.upstash.io");
+      set("USERS_REST_API_TOKEN", "users-token");
+      expect(getConfig()).toMatchObject({ redisUrl: "https://calm-cat-12345.upstash.io", redisToken: "users-token", redisProblem: undefined });
+    });
+
+    it("does not mistake a look-alike host for a Redis REST address", () => {
+      for (const url of ["https://upstash.io.example.com", "https://notupstash.io", "https://example.com/x.upstash.io"]) {
+        set("USERS_REST_API_URL", url);
+        set("USERS_REST_API_TOKEN", "users-token");
+        expect(hasPersistentRedis(), url).toBe(false);
+      }
+    });
+
+    it("needs the full-access token: the read-only one does not make a store", () => {
+      set("STORAGE_KV_REST_API_URL", "https://kv.test");
+      set("STORAGE_KV_REST_API_READ_ONLY_TOKEN", "read-only");
+      expect(hasPersistentRedis()).toBe(false);
+    });
+
+    it("ignores an address that is not https, or not an address at all", () => {
+      for (const url of ["http://kv.test", "redis://kv.test:6379", "kv.test", "not a url"]) {
+        set("STORAGE_KV_REST_API_URL", url);
+        set("STORAGE_KV_REST_API_TOKEN", "kv-token");
+        expect(hasPersistentRedis(), url).toBe(false);
+      }
+    });
+
+    it("loses to the documented names", () => {
+      set("STORAGE_KV_REST_API_URL", "https://prefixed.test");
+      set("STORAGE_KV_REST_API_TOKEN", "prefixed-token");
+      process.env.KV_REST_API_URL = "https://kv.test";
+      process.env.KV_REST_API_TOKEN = "kv-token";
+      expect(getConfig()).toMatchObject({ redisUrl: "https://kv.test", redisToken: "kv-token" });
+    });
+
+    it("is used when a documented name is only half set", () => {
+      process.env.KV_REST_API_URL = "https://kv.test";
+      set("STORAGE_KV_REST_API_URL", "https://prefixed.test");
+      set("STORAGE_KV_REST_API_TOKEN", "prefixed-token");
+      expect(getConfig()).toMatchObject({ redisUrl: "https://prefixed.test", redisToken: "prefixed-token", redisProblem: undefined });
+    });
+
+    it("counts one store connected under two names as one store", () => {
+      set("A_KV_REST_API_URL", "https://kv.test");
+      set("A_KV_REST_API_TOKEN", "kv-token");
+      set("B_KV_REST_API_URL", "https://kv.test");
+      set("B_KV_REST_API_TOKEN", "kv-token");
+      expect(getConfig()).toMatchObject({ redisUrl: "https://kv.test", redisToken: "kv-token", redisProblem: undefined });
+    });
+
+    it("uses neither of two different stores, and names both so one can be chosen", () => {
+      set("A_KV_REST_API_URL", "https://a.test");
+      set("A_KV_REST_API_TOKEN", "a-token");
+      set("B_KV_REST_API_URL", "https://b.test");
+      set("B_KV_REST_API_TOKEN", "b-token");
+      const config = getConfig();
+      expect(config).toMatchObject({ redisUrl: undefined, redisToken: undefined });
+      expect(hasPersistentRedis(config)).toBe(false);
+      expect(config.redisProblem).toMatch(/More than one Redis store/);
+      expect(config.redisProblem).toContain("A_KV_REST_API_URL");
+      expect(config.redisProblem).toContain("B_KV_REST_API_URL");
+      expect(config.redisProblem).toMatch(/KV_REST_API_URL and KV_REST_API_TOKEN/);
+      // Names only: no address and no token.
+      expect(config.redisProblem).not.toMatch(/a\.test|b\.test|a-token|b-token/);
+    });
   });
 });
 
