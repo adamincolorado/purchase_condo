@@ -153,6 +153,20 @@ describe("numeric clamping", () => {
   });
 });
 
+describe("the build time", () => {
+  afterEach(() => {
+    delete process.env.BUILD_TIME;
+  });
+
+  it("is the time the build recorded, or undefined where none was (tests, a plain dev server)", () => {
+    expect(getConfig().builtAt).toBeUndefined();
+    process.env.BUILD_TIME = " 2026-12-16T16:55:02.000Z ";
+    expect(getConfig().builtAt).toBe("2026-12-16T16:55:02.000Z");
+    process.env.BUILD_TIME = "";
+    expect(getConfig().builtAt).toBeUndefined();
+  });
+});
+
 describe("Redis env name families", () => {
   // Names Vercel can give the same pair; removed again after each test.
   const extra: string[] = [];
@@ -207,6 +221,33 @@ describe("Redis env name families", () => {
 
   it("reports no problem when nothing about Redis is set", () => {
     expect(getConfig()).toMatchObject({ redisUrl: undefined, redisToken: undefined, redisProblem: undefined });
+  });
+
+  it("says a connection string on its own is not enough, without quoting it", () => {
+    set("REDIS_URL", "rediss://default:secret-password@secret-host.example.com:6379");
+    const problem = getConfig().redisProblem;
+    expect(problem).toMatch(/REDIS_URL is set, but not the store's REST address and token/);
+    expect(problem).toMatch(/KV_REST_API_URL and KV_REST_API_TOKEN/);
+    expect(problem).not.toContain("secret");
+    expect(hasPersistentRedis()).toBe(false);
+
+    delete process.env.REDIS_URL;
+    set("KV_URL", "rediss://default:pw@host.example.com:6379");
+    expect(getConfig().redisProblem).toMatch(/^KV_URL is set/);
+  });
+
+  it("uses the REST pair as usual when a connection string comes with it (what the integration adds)", () => {
+    set("REDIS_URL", "rediss://default:pw@host.example.com:6379");
+    set("KV_URL", "rediss://default:pw@host.example.com:6379");
+    process.env.KV_REST_API_URL = "https://kv.test";
+    process.env.KV_REST_API_TOKEN = "kv-token";
+    expect(getConfig()).toMatchObject({ redisUrl: "https://kv.test", redisToken: "kv-token", redisProblem: undefined });
+  });
+
+  it("a half-set REST pair is reported before a lone connection string", () => {
+    set("REDIS_URL", "rediss://default:pw@host.example.com:6379");
+    process.env.KV_REST_API_URL = "https://kv.test";
+    expect(getConfig().redisProblem).toMatch(/KV_REST_API_URL is set but KV_REST_API_TOKEN is missing/);
   });
 
   it("never puts an address or a token into the problem text", () => {

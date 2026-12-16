@@ -56,6 +56,15 @@ function limitFor(kind: BudgetKind): number {
   return kind === "analysis" ? config.maxAnalysesPerDay : config.maxSafetyResearchPerDay;
 }
 
+/** "on Dec 16, 2026 at 16:55 UTC", or null for a missing or unreadable time. */
+function buildTimeText(builtAt: string | undefined): string | null {
+  const time = builtAt ? new Date(builtAt) : null;
+  if (!time || Number.isNaN(time.getTime())) return null;
+  const date = time.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+  const clock = time.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
+  return `on ${date} at ${clock} UTC`;
+}
+
 /**
  * Why paid AI calls are switched off on this deployment, or null when they
  * are allowed. On Vercel without Redis nothing survives between function
@@ -67,11 +76,13 @@ export function paidCallsBlockedReason(
   store: Pick<Store, "persistent"> = getStore(),
 ): string | null {
   if (!config.isVercel || store.persistent || config.allowUnsavedResults) return null;
-  // A store that was added after this deployment was built is the usual cause, so say that too.
+  // A store that was added after this deployment was built is the usual cause, so say that too,
+  // with the time of the build where it is known: "the store shows as available" is then explained.
+  const built = buildTimeText(config.builtAt);
   const fix = config.redisProblem
     ? `${config.redisProblem} Correct that in Vercel under Settings > Environment Variables and redeploy.`
-    : "Add Upstash Redis from the Vercel Marketplace (Storage tab) and connect it to this project, then redeploy: " +
-      "a deployment only sees a store that was connected before it was built.";
+    : "Add Upstash Redis from the Vercel Marketplace (Storage tab) and connect it to this project for the Production environment, then redeploy: " +
+      `a deployment only sees a store that was connected before it was built${built ? ` (this one was built ${built})` : ""}.`;
   return (
     "AI research and analysis are switched off because this deployment has nowhere to save results, so every search would pay for the same work again. " +
     `${fix} To run without saved results anyway, set ALLOW_UNSAVED_RESULTS=1.`

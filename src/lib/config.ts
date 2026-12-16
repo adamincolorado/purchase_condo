@@ -64,6 +64,8 @@ export interface ServerConfig {
   /** Contact string sent as User-Agent to public map/census APIs, per their usage policies. */
   userAgent: string;
   isVercel: boolean;
+  /** When this build was made (ISO time), where the build recorded it. */
+  builtAt: string | undefined;
   /**
    * Allow paid AI calls on a deployment that cannot save their results
    * (Vercel without Redis). Off by default: without storage every search pays
@@ -103,6 +105,9 @@ const REDIS_NAME_PAIRS = [
   ["KV_REST_API_URL", "KV_REST_API_TOKEN"],
   ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"],
 ] as const;
+
+/** Names that hold a redis:// connection string, which this app cannot use by itself. */
+const REDIS_CONNECTION_STRINGS = ["REDIS_URL", "KV_URL"] as const;
 
 interface RedisPair {
   /** Name of the variable that holds the address. */
@@ -171,6 +176,15 @@ function redisSettings(): { url?: string; token?: string; problem?: string } {
     if (env(urlName)) return { problem: `${urlName} is set but ${tokenName} is missing; the store needs both.` };
     if (env(tokenName)) return { problem: `${tokenName} is set but ${urlName} is missing; the store needs both.` };
   }
+  // A connection string on its own: a Redis store of another kind, or one whose REST pair was removed.
+  const connectionString = REDIS_CONNECTION_STRINGS.find((name) => env(name));
+  if (connectionString) {
+    return {
+      problem:
+        `${connectionString} is set, but not the store's REST address and token. The app reaches the store over REST and needs ` +
+        'KV_REST_API_URL and KV_REST_API_TOKEN, which an "Upstash for Redis" store adds when it is connected to the project.',
+    };
+  }
   return {};
 }
 
@@ -211,6 +225,8 @@ export function getConfig(): ServerConfig {
     safetyCacheDays: intEnv("SAFETY_CACHE_DAYS", 180, 1, 730),
     userAgent: env("HTTP_USER_AGENT") ?? "condo-scout/1.0 (personal home-search tool)",
     isVercel: env("VERCEL") === "1",
+    // Written out in full: the build replaces exactly this expression with the time it ran (see next.config.ts).
+    builtAt: process.env.BUILD_TIME?.trim() || undefined,
     allowUnsavedResults: env("ALLOW_UNSAVED_RESULTS") === "1",
   };
 }

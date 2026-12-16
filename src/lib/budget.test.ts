@@ -138,9 +138,33 @@ describe("failing closed", () => {
   it("says a store only counts once the deployment was built with it connected", async () => {
     vi.stubEnv("VERCEL", "1");
     const error = await reserveDailyBudget("analysis", DAY).catch((e) => e);
-    expect(error.message).toMatch(/connect it to this project/);
+    expect(error.message).toMatch(/connect it to this project for the Production environment/);
     expect(error.message).toMatch(/redeploy/);
-    expect(error.message).toMatch(/before it was built/);
+    expect(error.message).toMatch(/before it was built\./);
+  });
+
+  it("says when this deployment was built, so a store connected later is explained", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("BUILD_TIME", "2026-12-16T16:55:02.000Z");
+    const error = await reserveDailyBudget("analysis", DAY).catch((e) => e);
+    expect(error.message).toContain("before it was built (this one was built on Dec 16, 2026 at 16:55 UTC).");
+  });
+
+  it("leaves the build time out when it is unreadable", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("BUILD_TIME", "yesterday-ish");
+    const error = await reserveDailyBudget("analysis", DAY).catch((e) => e);
+    expect(error.message).toMatch(/before it was built\./);
+    expect(error.message).not.toMatch(/this one was built/);
+  });
+
+  it("names a lone connection string as the problem", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("REDIS_URL", "rediss://default:pw@host.example.com:6379");
+    const error = await reserveDailyBudget("analysis", DAY).catch((e) => e);
+    expect(error.message).toMatch(/REDIS_URL is set, but not the store's REST address and token/);
+    expect(error.message).toMatch(/Settings > Environment Variables and redeploy/);
+    expect(error.message).not.toContain("host.example.com");
   });
 
   it("names what is wrong with the Redis settings when a store is half set up", async () => {
