@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sampleListings } from "../../sample/listings";
+import { isSampleListingId, sampleListings } from "../../sample/listings";
 import { findSameProperty, sameProperty } from "./address";
 import { DEMO_LIST_NAME, demoRealtorList } from "./demo";
 import { NOW } from "./test-fixtures";
@@ -19,7 +19,7 @@ describe("demoRealtorList", () => {
     for (const pick of demo.picks) {
       const found = findSameProperty(pick, samples);
       expect(found, pick.address.line).not.toBeNull();
-      expect(`demo-${found?.sourceId}`).toBe(pick.sourceId);
+      expect(found?.sourceId).toBe(pick.sourceId);
       expect(samples.filter((sample) => sameProperty(pick, sample))).toHaveLength(1);
     }
   });
@@ -53,13 +53,15 @@ describe("demoRealtorList", () => {
     }
   });
 
-  it("gives every pick its own onehome id that fits the app's id rule", () => {
+  it("keeps the id and source of the sample listing each pick stands for, so it can only take the free sample path", () => {
     const ids = demo.picks.map((pick) => pick.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const pick of demo.picks) {
       expect(pick.id).toMatch(APP_ID_RULE);
-      expect(pick.id.startsWith("onehome:")).toBe(true);
-      expect(pick.source).toBe("onehome");
+      expect(pick.source).toBe("sample");
+      expect(isSampleListingId(pick.id)).toBe(true);
+      const sample = samples.find((candidate) => candidate.id === pick.id);
+      expect(sample?.sourceId).toBe(pick.sourceId);
     }
   });
 

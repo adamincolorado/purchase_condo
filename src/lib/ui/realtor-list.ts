@@ -44,6 +44,8 @@ export function realtorListNote(list: RealtorListSummary): RealtorListNote {
     if (list.added > 0) clauses.push(`${count(list.added)} ${list.added === 1 ? "was" : "were"} added`);
     if (list.dropped > 0) clauses.push(`${count(list.dropped)} could not be shown`);
     if (list.outOfArea > 0) clauses.push(`${count(list.outOfArea)} ${list.outOfArea === 1 ? "is" : "are"} too far from this search's center to include`);
+    const heldBack = list.heldBack ?? 0;
+    if (heldBack > 0) clauses.push(`${count(heldBack)} ${heldBack === 1 ? "is" : "are"} held back until the list can be read again`);
     const head = `${count(list.forSale)} ${list.forSale === 1 ? "is" : "are"} for sale`;
     sentences.push(clauses.length > 0 ? `${head}: ${clauses.join(", ")}.` : `${head}.`);
   }

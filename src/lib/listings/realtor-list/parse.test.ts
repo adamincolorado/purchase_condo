@@ -58,6 +58,44 @@ describe("availabilityOf", () => {
   ] as const)("(%j, %j) is %s", (standard, local, expected) => {
     expect(availabilityOf(standard, local)).toBe(expected);
   });
+
+  const SELLER_SAID_YES = [
+    "Under Agreement",
+    "Sale Agreed",
+    "Active With Accepted Offer",
+    "Accepted Offer",
+    "Active With Offer",
+    "Offer Pending",
+    "Under Offer",
+    "Deposit Taken",
+    "Bumpable Buyer",
+    "First Right of Refusal",
+    "Application Received",
+  ];
+
+  it.each(SELLER_SAID_YES)("reads %j as the standard status as off the market", (status) => {
+    expect(availabilityOf(status, null)).toBe("off_market");
+    expect(availabilityOf(status, status)).toBe("off_market");
+  });
+
+  it.each(SELLER_SAID_YES)("lets %j as the local status veto a standard status of Active", (status) => {
+    expect(availabilityOf("Active", status)).toBe("off_market");
+  });
+
+  it.each(["Active", "New", "New Listing", "First Look", "Back On Market", "Price Change", "Price Reduced", "Price Increase", "Extended", "Reactivated"])(
+    "still reads the plain for-sale wording %j as for sale, as either status",
+    (status) => {
+      expect(availabilityOf(status, null)).toBe("for_sale");
+      expect(availabilityOf(null, status)).toBe("for_sale");
+      expect(availabilityOf("Active", status)).toBe("for_sale");
+    },
+  );
+
+  it("still reads Coming Soon as coming soon, in either spelling", () => {
+    expect(availabilityOf("Coming Soon", null)).toBe("coming_soon");
+    expect(availabilityOf("ComingSoon", "Coming Soon")).toBe("coming_soon");
+    expect(availabilityOf(null, "Coming Soon")).toBe("coming_soon");
+  });
 });
 
 describe("parseListEntry: status", () => {
@@ -86,6 +124,10 @@ describe("parseListEntry: status", () => {
 
   it("lets the local status veto: StandardStatus Active with MlsStatus Contingent is off the market", () => {
     expect(entryOf({ StandardStatus: "Active", MlsStatus: "Contingent" })).toEqual({ kind: "off_market" });
+  });
+
+  it("lets the local status veto: StandardStatus Active with MlsStatus Active With Accepted Offer is off the market, not a pick", () => {
+    expect(entryOf({ StandardStatus: "Active", MlsStatus: "Active With Accepted Offer" })).toEqual({ kind: "off_market" });
   });
 
   it("calls an entry with no status at all unknown", () => {

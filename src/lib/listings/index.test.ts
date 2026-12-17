@@ -110,8 +110,37 @@ describe("searchListings with the sample provider", () => {
       added: 1,
       dropped: 0,
       outOfArea: 0,
+      heldBack: 0,
       problem: null,
     });
+  });
+
+  it("shows the demo picks as the sample listings themselves, whatever the radius", async () => {
+    let sawPick = false;
+    for (const radiusMiles of [1, 3, 10, 25, 50]) {
+      const result = await searchListings({ ...DEFAULT_SEARCH, radiusMiles });
+      for (const item of result.listings) {
+        expect(item.listing.source, `radius ${radiusMiles}`).not.toBe("onehome");
+        if (!item.listing.realtorPick) continue;
+        sawPick = true;
+        expect(item.listing.source, `${item.listing.id} at radius ${radiusMiles}`).toBe("sample");
+        expect(isSampleListingId(item.listing.id), `${item.listing.id} at radius ${radiusMiles}`).toBe(true);
+        expect(DEMO_PICK_IDS).toContain(item.listing.id);
+      }
+      const ids = result.listings.map((item) => item.listing.id);
+      expect(new Set(ids).size).toBe(ids.length);
+    }
+    expect(sawPick).toBe(true);
+  });
+
+  it("loadListingDetails returns a demo pick unchanged, without any request", async () => {
+    const fetchSpy = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetchSpy);
+    const { listings } = await searchListings(DEFAULT_SEARCH);
+    const pick = listings.find((item) => item.listing.realtorPick)?.listing;
+    expect(pick).toBeDefined();
+    expect(await loadListingDetails(pick!)).toBe(pick);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("does not change a listing's fingerprint by marking it", async () => {

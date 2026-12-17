@@ -321,6 +321,93 @@ describe("searchListings when the portal fails", () => {
   });
 });
 
+describe("searchListings with an old copy of the list", () => {
+  const fail500: Responder = () => json({ message: "down" }, 500);
+  const TOO_OLD = "too old to say what is still for sale";
+  const after = (hours: number) => new Date(START.getTime() + hours * HOUR);
+
+  it("shows a list-only property while the copy vouches, and holds it back once the copy is old and the portal keeps failing", async () => {
+    const first = await searchListings(DEFAULT_SEARCH);
+    expect(first.listings.some((item) => item.listing.id === "onehome:NOWTEST~1002")).toBe(true);
+    expect(first.realtorList).toMatchObject({ added: 1, heldBack: 0, problem: null });
+
+    vi.setSystemTime(after(5 * 24));
+    portal = fail500;
+    const second = await searchListings(DEFAULT_SEARCH);
+
+    // Not answered from the search cache: the list's stamp changed with the copy's age.
+    expect(second.cached).toBe(false);
+    expect(second.listings.some((item) => item.listing.id === "onehome:NOWTEST~1002")).toBe(false);
+    expect(second.realtorList?.heldBack).toBe(1);
+    expect(second.realtorList?.added).toBe(0);
+    expect(second.realtorList?.problem).toContain(TOO_OLD);
+    // The search itself finds this one, so the old copy still marks it.
+    const larkspur = second.listings.find((item) => item.listing.id === "realtor:7001");
+    expect(larkspur?.listing.realtorPick).toEqual({ list: "Test shared list", mlsNumber: "T5000001" });
+    expect(second.realtorList?.matched).toBe(1);
+    expect(second.realtorList?.fetchedAt).toBe(START.toISOString());
+  });
+
+  it("keeps showing the list-only property at 72 hours, when the copy still vouches", async () => {
+    await searchListings(DEFAULT_SEARCH);
+    vi.setSystemTime(after(72));
+    portal = fail500;
+    const result = await searchListings(DEFAULT_SEARCH);
+    expect(result.listings.some((item) => item.listing.id === "onehome:NOWTEST~1002")).toBe(true);
+    expect(result.realtorList).toMatchObject({ added: 1, heldBack: 0 });
+    expect(result.realtorList?.problem).toContain("The copy read earlier is used");
+    expect(result.realtorList?.problem).not.toContain(TOO_OLD);
+  });
+
+  it("does not serve the old search from the cache once the copy has aged past what it can vouch for", async () => {
+    await searchListings(DEFAULT_SEARCH);
+    vi.setSystemTime(after(60));
+    portal = fail500;
+    const young = await searchListings(DEFAULT_SEARCH);
+    expect(young.listings.some((item) => item.listing.id === "onehome:NOWTEST~1002")).toBe(true);
+
+    // Same copy, same failure: only its age differs. A cache hit would still show the property.
+    vi.setSystemTime(after(100));
+    const old = await searchListings(DEFAULT_SEARCH);
+    expect(old.cached).toBe(false);
+    expect(old.listings.some((item) => item.listing.id === "onehome:NOWTEST~1002")).toBe(false);
+    expect(old.realtorList?.heldBack).toBe(1);
+  });
+
+  it("still shows a row the search source returned but its own rules left out, marked, from an old copy", async () => {
+    const budgetRow = realtorRow({
+      id: "7003",
+      price: 320_000,
+      sqft: 900,
+      coordinate: offset(2),
+      extra: {
+        location: {
+          address: { line: "940 Bellwether Pointe", unit: "301", city: "Painesville", state_code: "OH", postal_code: "44077", coordinate: offset(2) },
+          county: { name: "Lake" },
+        },
+      },
+    });
+    rapidRows = [...defaultRapidRows(), budgetRow];
+    portal = portalResponder({
+      pages: [[larkspurEntry(), portalRow("NOWTEST~1005", { StreetNumber: "940", StreetName: "Bellwether Pointe", StreetSuffix: undefined, UnitNumber: "Unit 301", ListPrice: 320_000, LivingArea: 900, Latitude: offset(2).lat, Longitude: offset(2).lon })]],
+    });
+    const first = await searchListings(DEFAULT_SEARCH);
+    expect(first.listings.find((item) => item.listing.id === "realtor:7003")?.listing.realtorPick).toBeDefined();
+
+    vi.setSystemTime(after(5 * 24));
+    portal = fail500;
+    const old = await searchListings(DEFAULT_SEARCH);
+    expect(old.cached).toBe(false);
+    expect(old.realtorList?.problem).toContain(TOO_OLD);
+    const shown = old.listings.find((item) => item.listing.id === "realtor:7003");
+    expect(shown?.listing.price).toBe(320_000);
+    expect(shown?.listing.realtorPick?.mlsNumber).toBe("T5000001");
+    expect(old.skipped.outsideBudget).toBe(0);
+    expect(old.listings.some((item) => item.listing.id === "onehome:NOWTEST~1005")).toBe(false);
+    expect(old.realtorList?.heldBack).toBe(0);
+  });
+});
+
 describe("searchListings without a realtor's list", () => {
   beforeEach(() => {
     vi.stubEnv("REALTOR_LIST_URLS", "");

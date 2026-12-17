@@ -183,7 +183,13 @@ export function assembleSearchResult(input: {
   let results = partitioned.results;
   let realtorList: ListingSearchResult["realtorList"];
   if (realtorLists) {
-    const merged = mergeRealtorPicks({ results, leftOut: partitioned.leftOut, picks: realtorLists.picks, center });
+    const merged = mergeRealtorPicks({
+      results,
+      leftOut: partitioned.leftOut,
+      picks: realtorLists.picks,
+      markOnly: realtorLists.markOnly,
+      center,
+    });
     results = merged.results;
     // A row shown after all is no longer one the search left out.
     for (const reason of merged.restored) skipped[reason] -= 1;

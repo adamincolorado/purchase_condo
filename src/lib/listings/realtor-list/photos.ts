@@ -35,6 +35,10 @@ const MAX_KEEP_MS = 25 * MINUTE_MS;
 const DEFAULT_KEEP_MS = 10 * MINUTE_MS;
 /** After a failed fetch the portal is left alone for this long. */
 const RETRY_AFTER_FAILURE_MS = 3 * MINUTE_MS;
+/** How long this instance trusts its note of which properties are on a list... */
+const ON_LIST_KEEP_MS = MINUTE_MS;
+/** ...and how soon a "not on it" is checked against the stored list again (a property may just have joined). */
+const ON_LIST_RECHECK_MS = 5_000;
 
 /**
  * When a signed link says it stops working (epoch ms); null when it does not
@@ -97,9 +101,44 @@ function remember(key: string, entry: Remembered<unknown>, now: number): void {
   memory.set(key, entry);
 }
 
+/** Which properties are on each list's stored copy, by link key: a gallery asks about one property dozens of times. */
+const onListNotes = new Map<string, { readAt: number; ids: Set<string> }>();
+
 /** Test hook: forget this instance's copies. */
 export function forgetPickPhotosForTests(): void {
   memory.clear();
+  onListNotes.clear();
+}
+
+/** The portal ids of the for-sale properties on the list as last read. Never throws. */
+async function idsOnList(link: PortalLink, fresh: boolean): Promise<Set<string>> {
+  const note = onListNotes.get(link.key);
+  if (note && !fresh && Date.now() - note.readAt < ON_LIST_KEEP_MS) return note.ids;
+  return shareInflight(`realtor-photos:on-list:${link.key}`, async () => {
+    let ids = new Set<string>();
+    try {
+      const list = await storedRealtorList(link);
+      ids = new Set((list?.picks ?? []).map((pick) => pick.sourceId).filter(isPortalPropertyId));
+    } catch (error) {
+      // By kind only: a message could quote what was stored.
+      console.warn(`[listings:onehome] photos: the stored list could not be read (${error instanceof Error ? error.name : "error"})`);
+    }
+    onListNotes.set(link.key, { readAt: Date.now(), ids });
+    return ids;
+  });
+}
+
+/**
+ * Whether a property is on the list as last read. A photo address is not a
+ * way to ask the portal about any other property, nor a way to fill this
+ * app's memory: for an id that is not on the list nothing is fetched and
+ * nothing is kept.
+ */
+async function onList(link: PortalLink, propertyId: string): Promise<boolean> {
+  if ((await idsOnList(link, false)).has(propertyId)) return true;
+  const note = onListNotes.get(link.key);
+  if (note && Date.now() - note.readAt < ON_LIST_RECHECK_MS) return false;
+  return (await idsOnList(link, true)).has(propertyId);
 }
 
 interface Fetched<T> {
@@ -114,7 +153,8 @@ interface Fetched<T> {
  * remembered for a few minutes and reported as null.
  */
 async function remembered<T>(key: string, fetchFresh: () => Promise<Fetched<T> | null>): Promise<{ value: T; until: number } | null> {
-  const answer = (entry: Remembered<unknown>) => (entry.value === null ? null : { value: entry.value as T, until: entry.until });
+  // A stored entry without a value (damaged, or written by other code) counts as a remembered failure.
+  const answer = (entry: Remembered<unknown>) => (entry.value == null ? null : { value: entry.value as T, until: entry.until });
   const local = memory.get(key);
   if (local && local.until > Date.now()) return answer(local);
 
@@ -154,8 +194,7 @@ type PhotoSets = Record<string, PortalPhoto[]>;
 /** The small photos of every for-sale property on one list. */
 function listPhotos(link: PortalLink) {
   return remembered<PhotoSets>(keys.realtorPhotos(link.key, "all"), async () => {
-    const list = await storedRealtorList(link);
-    const ids = (list?.picks ?? []).map((pick) => pick.sourceId).filter(isPortalPropertyId);
+    const ids = [...(await idsOnList(link, true))];
     if (ids.length === 0) return null;
     const value: PhotoSets = {};
     const links: string[] = [];
@@ -168,14 +207,41 @@ function listPhotos(link: PortalLink) {
 }
 
 /** One property's photos with full-size links. Only for a property on the list as last read. */
-function propertyPhotos(link: PortalLink, propertyId: string) {
+async function propertyPhotos(link: PortalLink, propertyId: string) {
+  // Checked before anything is looked up or remembered under the id: see onList.
+  if (!(await onList(link, propertyId))) return null;
   return remembered<PortalPhoto[]>(keys.realtorPhotos(link.key, propertyId), async () => {
-    const list = await storedRealtorList(link);
-    // A photo address is not a way to ask the portal about anything but the list's own properties.
-    if (!list?.picks.some((pick) => pick.sourceId === propertyId)) return null;
     const value = portalPhotos(await readPortalPhotos(link, propertyId));
     return { value, links: value.flatMap((photo) => [photo.large, photo.medium].filter((url): url is string => url !== null)) };
   });
+}
+
+/**
+ * The configured link a photo address belongs to. An address made under an
+ * earlier link (the realtor shared the list again, so the link changed) still
+ * names its property: the list that has that property now answers for it.
+ */
+async function linkFor(ref: PickPhotoRef): Promise<PortalLink | null> {
+  const links = configuredLinks();
+  const named = links.find((candidate) => candidate.key === ref.list);
+  if (named) return named;
+  for (const candidate of links) {
+    if (await onList(candidate, ref.property)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * The links of the photo an address names, among one property's photos. What
+ * was remembered comes from the store and may not have the shape expected, so
+ * only an https link is ever passed on.
+ */
+function photoIn(photos: unknown, key: string): { medium: string | null; large: string | null } | null {
+  if (!Array.isArray(photos)) return null;
+  const found: unknown = photos.find((candidate: unknown) => candidate !== null && typeof candidate === "object" && (candidate as PortalPhoto).key === key);
+  if (!found) return null;
+  const https = (value: unknown) => (typeof value === "string" && value.startsWith("https://") ? value : null);
+  return { medium: https((found as PortalPhoto).medium), large: https((found as PortalPhoto).large) };
 }
 
 export interface PickPhotoLink {
@@ -189,17 +255,23 @@ export interface PickPhotoLink {
  * address names nothing this app knows, or the portal cannot be asked.
  */
 export async function freshPickPhotoLink(ref: PickPhotoRef, size: PickPhotoSize): Promise<PickPhotoLink | null> {
-  const link = configuredLinks().find((candidate) => candidate.key === ref.list);
-  if (!link || !isPortalPropertyId(ref.property)) return null;
+  if (!isPortalPropertyId(ref.property)) return null;
+  const link = await linkFor(ref);
+  if (!link) return null;
   if (size === "thumb") {
     const sets = await listPhotos(link);
-    const photo = sets?.value[ref.property]?.find((candidate) => candidate.key === ref.photo);
-    const url = photo?.medium ?? photo?.large ?? null;
-    return sets && url ? { url, until: sets.until } : null;
+    if (!sets) return null;
+    // An id is looked up among the set's own entries only: it comes from the address, and "constructor" is a valid id.
+    if (Object.hasOwn(sets.value, ref.property)) {
+      const photo = photoIn(sets.value[ref.property], ref.photo);
+      const url = photo?.medium ?? photo?.large ?? null;
+      return url ? { url, until: sets.until } : null;
+    }
+    // The list's photos were read, but before this property was on it: its own photos are asked for instead.
   }
   const photos = await propertyPhotos(link, ref.property);
-  const photo = photos?.value.find((candidate) => candidate.key === ref.photo);
-  const url = photo?.large ?? photo?.medium ?? null;
+  const photo = photoIn(photos?.value, ref.photo);
+  const url = size === "thumb" ? (photo?.medium ?? photo?.large ?? null) : (photo?.large ?? photo?.medium ?? null);
   return photos && url ? { url, until: photos.until } : null;
 }
 

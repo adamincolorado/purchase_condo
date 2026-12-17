@@ -27,6 +27,9 @@
  *   - It identifies itself as this app (HTTP_USER_AGENT) and sends no
  *     browser disguise. If the portal's protection turns the request away,
  *     that is reported as such.
+ *   - A read is bounded in time as a whole, not only per request. A portal
+ *     that answers slowly fails the read ("did not answer"), and the caller
+ *     carries on with the copy it has.
  *
  * Server-only.
  */
@@ -39,7 +42,19 @@ const SERVICE = "https://services.onehome.com";
 const SIGN_IN_URL = `${SERVICE}/api/authentication/checkToken`;
 const GRAPHQL_URL = `${SERVICE}/graphql`;
 
-const TIMEOUT_MS = 25_000;
+/** No single request may take longer than this. */
+const REQUEST_TIMEOUT_MS = 12_000;
+/** A request is not started with less time than this left: it could not finish. */
+const MIN_REQUEST_MS = 1_000;
+/**
+ * How long one whole read may take, from the sign-in to the last request. A
+ * search waits for the list and a browser waits for a photo, so a portal that
+ * answers slowly must cost a bounded wait, not one timeout per request. (A
+ * list normally reads in a few seconds.)
+ */
+const LIST_READ_BUDGET_MS = 30_000;
+/** Shorter than the time an analysis waits for a listing's details. */
+const PHOTO_READ_BUDGET_MS = 16_000;
 /** The portal's own page size. */
 const PAGE_SIZE = 25;
 /** A shared list is a few dozen properties; this only bounds a runaway. */
@@ -91,6 +106,8 @@ export interface PortalList {
   listings: unknown[];
   /** How many properties the portal says the list holds. */
   total: number;
+  /** The portal ids of the records whose whole photo index was read (see ReadListOptions.wantPhotos). */
+  photoIndexed: string[];
 }
 
 // The portal's own operation names; each selection is limited to what this app shows or matches on.
@@ -159,30 +176,39 @@ interface Reply {
   text: string;
 }
 
-async function post(url: string, body: unknown, bearer: string | null): Promise<Reply> {
+type Step = "sign-in" | "search" | "listings" | "photos";
+
+/** `deadlineAt` (epoch ms) is when the read this request belongs to must be over. */
+async function post(step: Step, url: string, body: unknown, bearer: string | null, deadlineAt: number): Promise<Reply> {
+  const timeoutMs = Math.min(REQUEST_TIMEOUT_MS, deadlineAt - Date.now());
+  if (timeoutMs < MIN_REQUEST_MS) {
+    console.warn(`[listings:onehome] ${step}: the portal answered too slowly; the read was given up`);
+    throw fail("unreachable");
+  }
   const headers: Record<string, string> = {
     accept: "application/json",
     "content-type": "application/json",
     "user-agent": getConfig().userAgent,
   };
   if (bearer) headers.authorization = `Bearer ${bearer}`;
-  let response: Response;
   try {
-    response = await fetchWithTimeout(url, {
+    const response = await fetchWithTimeout(url, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      timeoutMs: TIMEOUT_MS,
+      timeoutMs,
       // A redirect could carry the request (and its credentials) to another host.
       redirect: "error",
     });
+    // The answer's text arrives under the same time limit. Running out of time here is the portal
+    // not answering, exactly like a request that got no answer at all.
+    return { status: response.status, text: await response.text() };
   } catch (error) {
     // The error text of a failed fetch can quote the request; only its kind is logged.
     const kind = error instanceof Error ? error.name : "error";
-    console.warn(`[listings:onehome] request failed (${kind})`);
+    console.warn(`[listings:onehome] ${step}: request failed (${kind})`);
     throw fail("unreachable");
   }
-  return { status: response.status, text: await response.text() };
 }
 
 function looksLikeHtml(text: string): boolean {
@@ -196,8 +222,6 @@ function parseJson(text: string): unknown {
     return undefined;
   }
 }
-
-type Step = "sign-in" | "search" | "listings" | "photos";
 
 /** Throws for every reply that is not a JSON answer to the question asked. */
 function readReply(step: Step, reply: Reply): unknown {
@@ -241,15 +265,27 @@ function scrub(text: string, secrets: readonly string[]): string {
   return out.replace(/[A-Za-z0-9+/=_-]{40,}/g, "[hidden]").slice(0, 300);
 }
 
+interface Session {
+  /** What the portal gave in exchange for the link's token. Lives for one read. */
+  bearer: string;
+  groupId: string;
+  /** The list the portal itself ties to the link, when it names one. */
+  savedSearchId: string | null;
+  /** Everything that must never reach a log line. */
+  secrets: string[];
+  /** When the read this session was opened for must be over (epoch ms). */
+  deadlineAt: number;
+}
+
 async function graphql(
   step: Exclude<Step, "sign-in">,
   operationName: string,
   query: string,
   variables: Record<string, unknown>,
-  session: string,
-  secrets: readonly string[],
+  session: Session,
 ): Promise<unknown> {
-  const reply = await post(`${GRAPHQL_URL}?${operationName}`, { operationName, variables, query }, session);
+  const { secrets } = session;
+  const reply = await post(step, `${GRAPHQL_URL}?${operationName}`, { operationName, variables, query }, session.bearer, session.deadlineAt);
   const body = readReply(step, reply);
   const errors = asArray(at(body, "errors"));
   const data = at(body, "data");
@@ -269,26 +305,20 @@ async function graphql(
   return data;
 }
 
-interface Session {
-  /** What the portal gave in exchange for the link's token. Lives for one read. */
-  bearer: string;
-  groupId: string;
-  /** The list the portal itself ties to the link, when it names one. */
-  savedSearchId: string | null;
-  /** Everything that must never reach a log line. */
-  secrets: string[];
-}
-
-/** Sign in with the link's token. The answer names the client, so nothing of it is ever logged. */
-async function signIn(link: PortalLink): Promise<Session> {
-  const answer = readReply("sign-in", await post(SIGN_IN_URL, { emailToken: link.token }, null));
+/**
+ * Sign in with the link's token, for a read that may take `budgetMs` in all.
+ * The answer names the client, so nothing of it is ever logged.
+ */
+async function signIn(link: PortalLink, budgetMs: number): Promise<Session> {
+  const deadlineAt = Date.now() + budgetMs;
+  const answer = readReply("sign-in", await post("sign-in", SIGN_IN_URL, { emailToken: link.token }, null, deadlineAt));
   const bearer = asString(at(answer, "sessionToken"));
   const groupId = asString(at(answer, "groupID"));
   if (!bearer || !groupId) {
     console.warn("[listings:onehome] sign-in: the answer carries no session");
     throw fail("link");
   }
-  return { bearer, groupId, savedSearchId: asString(at(answer, "savedSearchID")), secrets: [link.token, bearer] };
+  return { bearer, groupId, savedSearchId: asString(at(answer, "savedSearchID")), secrets: [link.token, bearer], deadlineAt };
 }
 
 function chunked<T>(items: readonly T[], size: number): T[][] {
@@ -316,7 +346,7 @@ async function photoSets(
     if (savedSearchId) variables.savedSearchId = savedSearchId;
     let data: unknown;
     try {
-      data = await graphql("photos", "ShortListingsByIds", PHOTO_SETS_QUERY, variables, session.bearer, session.secrets);
+      data = await graphql("photos", "ShortListingsByIds", PHOTO_SETS_QUERY, variables, session);
     } catch (error) {
       if (!keepPartial || sets.size === 0 || !(error instanceof RealtorListError)) throw error;
       console.warn(`[listings:onehome] photos: the photo index was read for ${sets.size} of ${unique.length} properties only`);
@@ -346,9 +376,10 @@ export interface ReadListOptions {
  * can be shown to the app's owner.
  */
 export async function readPortalList(link: PortalLink, options: ReadListOptions = {}): Promise<PortalList> {
-  // 1. Sign in.
-  const session = await signIn(link);
-  const { groupId, bearer, secrets } = session;
+  // 1. Sign in. Everything that follows shares one time limit; running out of it fails the read as
+  //    a whole (half a list would count sold properties wrongly), and the caller keeps its last copy.
+  const session = await signIn(link, LIST_READ_BUDGET_MS);
+  const { groupId } = session;
   const searchId = link.searchId ?? session.savedSearchId;
   if (!searchId) {
     console.warn("[listings:onehome] sign-in: neither the link nor the portal names a list");
@@ -356,7 +387,7 @@ export async function readPortalList(link: PortalLink, options: ReadListOptions 
   }
 
   // 2. The list itself: its name and, for a hand-picked list, its members.
-  const searchData = await graphql("search", "GetSavedSearchBySearchId", SAVED_SEARCH_QUERY, { searchId }, bearer, secrets);
+  const searchData = await graphql("search", "GetSavedSearchBySearchId", SAVED_SEARCH_QUERY, { searchId }, session);
   const saved = at(searchData, "savedSearch");
   if (!isRecord(saved)) {
     console.warn("[listings:onehome] search: the portal knows no list under the id the link names");
@@ -386,7 +417,7 @@ export async function readPortalList(link: PortalLink, options: ReadListOptions 
       includeDislikes: asString(saved.setType) === SET_TYPE_PICKED,
     };
     if (polygon.length > 0) variables.polygon = polygon;
-    const data = await graphql("listings", "GetSavedListings", LISTINGS_QUERY, variables, bearer, secrets);
+    const data = await graphql("listings", "GetSavedListings", LISTINGS_QUERY, variables, session);
     const page = at(data, "listingsBySavedSearchId");
     if (!isRecord(page) || !Array.isArray(page.listings)) {
       console.warn(`[listings:onehome] listings: unexpected shape; keys [${describeKeys(page)}]`);
@@ -408,6 +439,7 @@ export async function readPortalList(link: PortalLink, options: ReadListOptions 
   // 4. The photo index of the records the caller will keep. A failure here costs
   //    photos, not the list: those records keep the one photo the list gave them.
   const { wantPhotos } = options;
+  const photoIndexed: string[] = [];
   if (wantPhotos) {
     const wanted = listings
       .filter((row) => isRecord(row) && wantPhotos(row))
@@ -416,6 +448,7 @@ export async function readPortalList(link: PortalLink, options: ReadListOptions 
     if (wanted.length > 0) {
       try {
         const sets = await photoSets(session, savedId, wanted, true);
+        photoIndexed.push(...sets.keys());
         listings.forEach((row, index) => {
           const media = sets.get(asString(at(row, "id")) ?? "");
           if (isRecord(row) && media && media.length > 0) listings[index] = { ...row, media };
@@ -427,7 +460,12 @@ export async function readPortalList(link: PortalLink, options: ReadListOptions 
     }
   }
 
-  return { name: asString(saved.name)?.replace(/\s+/g, " ").slice(0, 80) ?? null, listings, total: Math.max(total, listings.length) };
+  return {
+    name: asString(saved.name)?.replace(/\s+/g, " ").slice(0, 80) ?? null,
+    listings,
+    total: Math.max(total, listings.length),
+    photoIndexed,
+  };
 }
 
 /**
@@ -437,7 +475,7 @@ export async function readPortalList(link: PortalLink, options: ReadListOptions 
  */
 export async function readPortalPhotoSets(link: PortalLink, propertyIds: readonly string[]): Promise<Map<string, unknown[]>> {
   if (propertyIds.length === 0) return new Map();
-  const session = await signIn(link);
+  const session = await signIn(link, PHOTO_READ_BUDGET_MS);
   // All or nothing: a set with holes would be remembered as if it were whole.
   return photoSets(session, link.searchId ?? session.savedSearchId, propertyIds, false);
 }
@@ -447,9 +485,9 @@ export async function readPortalPhotoSets(link: PortalLink, propertyIds: readonl
  * work for about half an hour. Throws RealtorListError.
  */
 export async function readPortalPhotos(link: PortalLink, propertyId: string): Promise<unknown[]> {
-  const session = await signIn(link);
+  const session = await signIn(link, PHOTO_READ_BUDGET_MS);
   const variables = { listingId: propertyId, groupId: session.groupId };
-  const data = await graphql("photos", "MediaListingById", PHOTOS_QUERY, variables, session.bearer, session.secrets);
+  const data = await graphql("photos", "MediaListingById", PHOTOS_QUERY, variables, session);
   const detail = at(data, "listingDetail");
   // An answer about some other property is not this property's photos.
   if (!isRecord(detail) || asString(detail.id) !== propertyId) return [];

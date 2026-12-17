@@ -774,6 +774,273 @@ describe("readPortalList: the photo index step", () => {
   });
 });
 
+describe("readPortalList: which records have their whole photo index", () => {
+  it("lists every wanted id when the index was read", async () => {
+    const rows = rowsWithOnePhoto(4);
+    stubFetch(portalResponder({ pages: [rows], photoSets: fullSets(rows) }));
+    const list = await readPortalList(link, { wantPhotos: (row) => (row as { id: string }).id !== "NOWTEST~1002" });
+    expect(list.photoIndexed).toEqual(["NOWTEST~1001", "NOWTEST~1003", "NOWTEST~1004"]);
+  });
+
+  it("lists only the ids of the chunks read when the index was read in part", async () => {
+    const rows = forSaleRows(30).map((row) => ({ ...row, media: [media(1, { key: "only", medium: medium("only") })] }));
+    const inner = portalResponder({ pages: [rows.slice(0, 25), rows.slice(25)], total: 30, photoSets: fullSets(rows) });
+    let photoRequests = 0;
+    stubFetch((call) => {
+      if (isPhotoSets(call)) {
+        photoRequests += 1;
+        if (photoRequests === 2) return json({}, 500);
+      }
+      return inner(call);
+    });
+    const list = await readPortalList(link, { wantPhotos: () => true });
+    expect(list.photoIndexed).toEqual(idsOf(rows.slice(0, 25)));
+  });
+
+  it("is empty when the index could not be read", async () => {
+    stubFetch(portalResponder({ pages: [rowsWithOnePhoto()], failPhotoSets: true }));
+    expect((await readPortalList(link, { wantPhotos: () => true })).photoIndexed).toEqual([]);
+  });
+
+  it("is empty when nothing was wanted", async () => {
+    stubFetch(portalResponder({ pages: [rowsWithOnePhoto()] }));
+    expect((await readPortalList(link, { wantPhotos: () => false })).photoIndexed).toEqual([]);
+  });
+
+  it("is empty when wantPhotos is not given", async () => {
+    stubFetch(portalResponder({ pages: [rowsWithOnePhoto()] }));
+    expect((await readPortalList(link)).photoIndexed).toEqual([]);
+  });
+});
+
+describe("the time a read may take", () => {
+  const SLOW_LINE = (step: string) => `[listings:onehome] ${step}: the portal answered too slowly; the read was given up`;
+  const PHOTO_INDEX_LINE = "[listings:onehome] photos: the photo index could not be read; each property keeps its first photo only";
+  /** The stub answers like the portal, after `costs(call)` milliseconds have gone by on the (fake) clock. */
+  function slowPortal(options: PortalOptions, costs: (call: StubCall) => number) {
+    const inner = portalResponder(options);
+    return stubFetch((call) => {
+      vi.setSystemTime(Date.now() + costs(call));
+      return inner(call);
+    });
+  }
+  const atStep = (ms: number, step: (call: StubCall) => boolean) => (call: StubCall) => (step(call) ? ms : 0);
+
+  let timeouts: { mock: { calls: unknown[][] } };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T12:00:00.000Z"));
+    timeouts = vi.spyOn(AbortSignal, "timeout");
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const timeoutsGiven = () => timeouts.mock.calls.map((args) => args[0]);
+
+  it("gives every request of a quick read the full 12 seconds", async () => {
+    stubFetch(portalResponder({ pages: [forSaleRows(2)] }));
+    await readPortalList(link);
+    expect(timeoutsGiven()).toEqual([12_000, 12_000, 12_000]);
+  });
+
+  it("hands each request the time left when that is less than 12 seconds", async () => {
+    // The sign-in takes 20 s of the 30: the next request has 10 s, the one after it 10 s still.
+    slowPortal({ pages: [forSaleRows(2)] }, atStep(20_000, isSignIn));
+    await readPortalList(link);
+    expect(timeoutsGiven()).toEqual([12_000, 10_000, 10_000]);
+  });
+
+  it("makes a request with exactly one second left, and gives it that second", async () => {
+    const { calls } = slowPortal({ pages: [forSaleRows(2)] }, atStep(29_000, isSignIn));
+    const list = await readPortalList(link);
+    expect(list.listings).toHaveLength(2);
+    expect(calls).toHaveLength(3);
+    expect(timeoutsGiven()).toEqual([12_000, 1_000, 1_000]);
+  });
+
+  it("does not make a request with less than one second left, and says so", async () => {
+    const { calls } = slowPortal({ pages: [forSaleRows(2)] }, atStep(29_001, isSignIn));
+    const error = await failureOf(readPortalList(link));
+    expect(error.failure).toBe("unreachable");
+    expect(calls).toHaveLength(1);
+    expect(logs.text()).toContain(SLOW_LINE("search"));
+  });
+
+  it("gives up with the same message as a portal that did not answer at all", async () => {
+    stubFetch(() => {
+      throw new TypeError("fetch failed");
+    });
+    const unanswered = await failureOf(readPortalList(link));
+    slowPortal({ pages: [forSaleRows(2)] }, atStep(30_000, isSignIn));
+    const tooSlow = await failureOf(readPortalList(link));
+    expect(tooSlow.message).toBe(unanswered.message);
+  });
+
+  it("counts the time from the sign-in on: slow answers add up and the read stops before the next page", async () => {
+    // 10 s per request: sign-in, saved search and the first page use up the 30 s.
+    const { calls } = slowPortal({ pages: [forSaleRows(25, 1), forSaleRows(3, 26)], total: 28 }, () => 10_000);
+    const error = await failureOf(readPortalList(link));
+    expect(error.failure).toBe("unreachable");
+    expect(calls.map((c) => c.url.search)).toEqual(["", "?GetSavedSearchBySearchId", "?GetSavedListings"]);
+    expect(logs.text()).toContain(SLOW_LINE("listings"));
+  });
+
+  it("fails the whole read, not just the rest of the pages, when time runs out among the list pages", async () => {
+    slowPortal({ pages: [forSaleRows(25, 1), forSaleRows(3, 26)], total: 28 }, atStep(29_500, (c) => isListings(c) && c.body?.variables?.pageInput?.pageNum === 0));
+    await expect(readPortalList(link, { wantPhotos: () => true })).rejects.toBeInstanceOf(RealtorListError);
+  });
+
+  it("names the step in which the time ran out", async () => {
+    slowPortal({ pages: [forSaleRows(2)] }, atStep(29_500, isSavedSearch));
+    await failureOf(readPortalList(link));
+    expect(logs.text()).toContain(SLOW_LINE("listings"));
+    expect(logs.text()).not.toContain(SLOW_LINE("search"));
+  });
+
+  it("returns the list when time runs out before the photo index: only photos are lost", async () => {
+    const rows = rowsWithOnePhoto();
+    const { calls } = slowPortal({ pages: [rows], photoSets: fullSets(rows) }, atStep(29_500, isListings));
+    const list = await readPortalList(link, { wantPhotos: () => true });
+    expect(list.listings).toEqual(rows);
+    expect(list.total).toBe(3);
+    expect(list.photoIndexed).toEqual([]);
+    expect(photoSetsCalls(calls)).toHaveLength(0);
+    const text = logs.text();
+    expect(text).toContain(SLOW_LINE("photos"));
+    expect(text).toContain(PHOTO_INDEX_LINE);
+  });
+
+  it("returns the list with the chunks read when time runs out between two photo requests", async () => {
+    const rows = forSaleRows(30).map((row) => ({ ...row, media: [media(1, { key: "only", medium: medium("only") })] }));
+    const sets = fullSets(rows);
+    const { calls } = slowPortal({ pages: [rows.slice(0, 25), rows.slice(25)], total: 30, photoSets: sets }, atStep(29_500, isPhotoSets));
+    const list = await readPortalList(link, { wantPhotos: () => true });
+    expect(photoSetsCalls(calls)).toHaveLength(1);
+    expect(list.listings).toHaveLength(30);
+    expect(list.photoIndexed).toEqual(idsOf(rows.slice(0, 25)));
+    expect((list.listings[0] as { media: unknown[] }).media).toEqual(sets["NOWTEST~1001"]);
+    expect((list.listings[29] as { media: unknown[] }).media).toEqual(rows[29].media);
+    const text = logs.text();
+    expect(text).toContain(SLOW_LINE("photos"));
+    expect(text).toContain("the photo index was read for 25 of 30 properties only");
+  });
+
+  it("gives the photo readers 16 seconds in all: a sign-in that took 15.5 s leaves too little", async () => {
+    for (const read of [() => readPortalPhotoSets(link, ["NOWTEST~1001"]), () => readPortalPhotos(link, "NOWTEST~1001")]) {
+      logs = spyOnConsole();
+      const { calls } = slowPortal({}, atStep(15_500, isSignIn));
+      const error = await failureOf(read());
+      expect(error.failure).toBe("unreachable");
+      expect(calls).toHaveLength(1);
+      expect(logs.text()).toContain(SLOW_LINE("photos"));
+    }
+  });
+
+  it("lets the photo readers make their request with a second to spare, and gives it the time left", async () => {
+    const { calls } = slowPortal({}, atStep(15_000, isSignIn));
+    await readPortalPhotoSets(link, ["NOWTEST~1001"]);
+    await readPortalPhotos(link, "NOWTEST~1001");
+    expect(calls.filter((c) => !isSignIn(c))).toHaveLength(2);
+    expect(timeoutsGiven()).toEqual([12_000, 1_000, 12_000, 1_000]);
+  });
+
+  it("does not use the photo budget for a list read: the same slow sign-in does not stop it", async () => {
+    slowPortal({ pages: [forSaleRows(2)] }, atStep(15_500, isSignIn));
+    expect((await readPortalList(link)).listings).toHaveLength(2);
+  });
+
+  it("stops a photo set read between requests when the time is out, as a whole", async () => {
+    const ids = forSaleRows(30).map((row) => row.id as string);
+    slowPortal({ photoSets: {} }, atStep(15_500, isPhotoSets));
+    await expect(readPortalPhotoSets(link, ids)).rejects.toBeInstanceOf(RealtorListError);
+  });
+
+  it("leaves no secret in the log or the error when it gives up", async () => {
+    slowPortal({ pages: [forSaleRows(2)], signIn: { email: TEST_EMAIL } }, atStep(30_000, isSignIn));
+    const error = await failureOf(readPortalList(link));
+    const everything = `${logs.text()}\n${error.message}\n${error.stack ?? ""}`;
+    for (const secret of [TEST_TOKEN, TEST_SESSION, TEST_EMAIL, TEST_TOKEN.slice(0, 20), TEST_SESSION.slice(0, 20), "example.test"]) expect(everything).not.toContain(secret);
+  });
+});
+
+describe("a failing request names its step in the log", () => {
+  const rejecting = (step: (call: StubCall) => boolean) => {
+    const inner = portalResponder({ pages: [forSaleRows(2)] });
+    stubFetch((call) => {
+      if (step(call)) throw new TypeError(`fetch failed ${TEST_TOKEN} ${TEST_SESSION} ${TEST_EMAIL}`);
+      return inner(call);
+    });
+  };
+
+  it.each([
+    ["sign-in", isSignIn],
+    ["search", isSavedSearch],
+    ["listings", isListings],
+  ] as [string, (call: StubCall) => boolean][])("%s", async (step, matches) => {
+    rejecting(matches);
+    await failureOf(readPortalList(link));
+    expect(logs.text()).toContain(`[listings:onehome] ${step}: request failed (TypeError)`);
+    expect(logs.text()).not.toContain("[listings:onehome] request failed");
+    for (const secret of [TEST_TOKEN, TEST_SESSION, TEST_EMAIL]) expect(logs.text()).not.toContain(secret);
+  });
+
+  it("photos", async () => {
+    rejecting(isPhotoSets);
+    await readPortalList(link, { wantPhotos: () => true });
+    expect(logs.text()).toContain("[listings:onehome] photos: request failed (TypeError)");
+  });
+});
+
+describe("an answer whose body cannot be read in time", () => {
+  /** A 200 answer whose body never arrives: reading it fails the way a timed-out request does. */
+  function stalledBody(): Response {
+    const response = json({});
+    response.text = () => Promise.reject(new DOMException(`The operation timed out. ${TEST_TOKEN} ${TEST_EMAIL}`, "TimeoutError"));
+    return response;
+  }
+
+  function stalled(step: (call: StubCall) => boolean, options: PortalOptions = {}) {
+    return stubFetch(portalResponder({ pages: [rowsWithOnePhoto()], ...options, override: (call) => (step(call) ? stalledBody() : undefined) }));
+  }
+
+  const noSecret = (text: string) => {
+    for (const secret of [TEST_TOKEN, TEST_SESSION, TEST_EMAIL, "example.test"]) expect(text).not.toContain(secret);
+  };
+
+  it.each([
+    ["sign-in", isSignIn],
+    ["search", isSavedSearch],
+    ["listings", isListings],
+  ] as [string, (call: StubCall) => boolean][])("is an unreachable portal in the %s step", async (step, matches) => {
+    stalled(matches);
+    const error = await failureOf(readPortalList(link));
+    expect(error.failure).toBe("unreachable");
+    expect(logs.text()).toContain(`[listings:onehome] ${step}: request failed (TimeoutError)`);
+    noSecret(`${logs.text()}\n${error.message}\n${error.stack ?? ""}`);
+  });
+
+  it("costs only photos in the photo index step of a list read", async () => {
+    const rows = rowsWithOnePhoto();
+    stalled(isPhotoSets);
+    const list = await readPortalList(link, { wantPhotos: () => true });
+    expect(list.listings).toEqual(rows);
+    expect(list.photoIndexed).toEqual([]);
+    const text = logs.text();
+    expect(text).toContain("[listings:onehome] photos: request failed (TimeoutError)");
+    expect(text).toContain("the photo index could not be read");
+    noSecret(text);
+  });
+
+  it("fails readPortalPhotoSets and readPortalPhotos as unreachable", async () => {
+    stalled(isPhotoSets);
+    expect((await failureOf(readPortalPhotoSets(link, ["NOWTEST~1001"]))).failure).toBe("unreachable");
+    stalled(isPhotos);
+    expect((await failureOf(readPortalPhotos(link, "NOWTEST~1001"))).failure).toBe("unreachable");
+    noSecret(logs.text());
+  });
+});
+
 describe("readPortalPhotoSets", () => {
   const MEDIA = [media(1, { key: "a", medium: medium("a") })];
 

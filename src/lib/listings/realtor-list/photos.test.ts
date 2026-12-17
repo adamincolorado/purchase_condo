@@ -323,18 +323,30 @@ describe("freshPickPhotoLink: what it asks the portal", () => {
     expect(portalReads()).toHaveLength(1);
   });
 
-  it("does not read for a different link than the ones configured", async () => {
+  it("asks the portal with the configured link for an address made under another link, when the property is on a configured list", async () => {
     await storeTheList();
     const result = await freshPickPhotoLink({ list: "ffffffffffffffff", property: ID1, photo: "k1" }, "thumb");
-    expect(result).toBeNull();
-    expect(calls).toHaveLength(0);
+    expect(result?.url).toBe(thumbLink(ID1, "k1"));
+    expect(signIns().map((call) => call.body?.emailToken)).toEqual([TEST_TOKEN]);
+    expect(setReads()).toHaveLength(1);
   });
 });
 
 describe("freshPickPhotoLink: what it refuses", () => {
-  it.each(["thumb", "large"] as const)("gives null for an unknown list key, without asking the portal (%s)", async (size) => {
+  it.each(["thumb", "large"] as const)("gives the link for an unknown list key when the property is on a configured list (%s)", async (size) => {
     await storeTheList();
-    expect(await freshPickPhotoLink({ list: "0000000000000000", property: ID1, photo: "k1" }, size)).toBeNull();
+    const result = await freshPickPhotoLink({ list: "0000000000000000", property: ID1, photo: "k1" }, size);
+    expect(result?.url).toBe(size === "thumb" ? thumbLink(ID1, "k1") : largeLink(ID1, "k1"));
+    expect(signIns().map((call) => call.body?.emailToken)).toEqual([TEST_TOKEN]);
+    expect(portalReads()).toHaveLength(1);
+    expect(size === "thumb" ? setReads() : propertyReads()).toHaveLength(1);
+  });
+
+  it.each(["thumb", "large"] as const)("gives null for an unknown list key when the property is on no configured list, without asking the portal (%s)", async (size) => {
+    await storeTheList();
+    expect(await freshPickPhotoLink({ list: "0000000000000000", property: "NOWTEST~9999", photo: "k1" }, size)).toBeNull();
+    // A sold property is not on the list either.
+    expect(await freshPickPhotoLink({ list: "0000000000000000", property: SOLD, photo: "s1" }, size)).toBeNull();
     expect(calls).toHaveLength(0);
   });
 
@@ -367,25 +379,76 @@ describe("freshPickPhotoLink: what it refuses", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("remembers for 3 minutes that a property is not on the list, and says nothing about it in the log", async () => {
+  it("leaves no trace of a property that is not on the list: no request, nothing stored, nothing in the log", async () => {
     await storeTheList();
     const before = logs.text();
     expect(await freshPickPhotoLink(ref("NOWTEST~9999", "k1"), "large")).toBeNull();
-    const stored = JSON.parse((await backend.get(keys.realtorPhotos(link.key, "NOWTEST~9999"))) as string);
-    expect(stored).toEqual({ v: 1, until: NOW.getTime() + 3 * MINUTE, value: null });
+    expect(calls).toHaveLength(0);
+    expect(await backend.get(keys.realtorPhotos(link.key, "NOWTEST~9999"))).toBeNull();
     expect(logs.text()).toBe(before);
   });
 
-  it("finds a property's photos once it is on the list, after the 3 minutes", async () => {
+  it("is not pushed out of what it remembers by many different unknown ids", async () => {
+    await storeTheList();
+    expect((await freshPickPhotoLink(ref(ID1, "k1"), "large"))?.url).toBe(largeLink(ID1, "k1"));
+    expect(signIns()).toHaveLength(1);
+    expect(propertyReads()).toHaveLength(1);
+    for (let i = 0; i < 150; i += 1) expect(await freshPickPhotoLink(ref(`NOWTEST~9${String(i).padStart(3, "0")}`, "k1"), "large")).toBeNull();
+    expect((await freshPickPhotoLink(ref(ID1, "k1"), "large"))?.url).toBe(largeLink(ID1, "k1"));
+    expect(signIns()).toHaveLength(1);
+    expect(propertyReads()).toHaveLength(1);
+    expect(portalReads()).toHaveLength(1);
+  });
+
+  it("finds the photos of a property that has joined the stored list, 6 seconds after an earlier miss", async () => {
     options.pages = [rows().slice(1)];
     await storeTheList();
+    advance(2 * 60 * MINUTE);
     expect(await freshPickPhotoLink(ref(ID1, "k1"), "large")).toBeNull();
     // The list is read again and now names the property.
     options.pages = [rows()];
-    await loadRealtorLists({ demo: false, refresh: true, now: new Date(NOW.getTime() + 2 * 60 * MINUTE) });
+    await loadRealtorLists({ demo: false, refresh: true });
     calls.length = 0;
-    advance(2 * 60 * MINUTE);
+    advance(6_000);
     expect((await freshPickPhotoLink(ref(ID1, "k1"), "large"))?.url).toBe(largeLink(ID1, "k1"));
+  });
+
+  it("does not look again at the stored list for a property that was missing 3 seconds ago", async () => {
+    options.pages = [rows().slice(1)];
+    await storeTheList();
+    advance(2 * 60 * MINUTE);
+    expect(await freshPickPhotoLink(ref(ID1, "k1"), "large")).toBeNull();
+    options.pages = [rows()];
+    await loadRealtorLists({ demo: false, refresh: true });
+    calls.length = 0;
+    advance(3_000);
+    expect(await freshPickPhotoLink(ref(ID1, "k1"), "large")).toBeNull();
+    expect(calls).toHaveLength(0);
+    // And once the note is older than 5 seconds, it is found.
+    advance(3_000);
+    expect((await freshPickPhotoLink(ref(ID1, "k1"), "large"))?.url).toBe(largeLink(ID1, "k1"));
+  });
+
+  it("forgets its note of which properties are on the list with forgetPickPhotosForTests", async () => {
+    options.pages = [rows().slice(1)];
+    await storeTheList();
+    advance(2 * 60 * MINUTE);
+    expect(await freshPickPhotoLink(ref(ID1, "k1"), "large")).toBeNull();
+    options.pages = [rows()];
+    await loadRealtorLists({ demo: false, refresh: true });
+    calls.length = 0;
+    // No time has passed: only the forgotten note lets the property be found.
+    expect(await freshPickPhotoLink(ref(ID1, "k1"), "large")).toBeNull();
+    forgetPickPhotosForTests();
+    expect((await freshPickPhotoLink(ref(ID1, "k1"), "large"))?.url).toBe(largeLink(ID1, "k1"));
+  });
+
+  it.each(["constructor", "toString", "hasOwnProperty", "valueOf"])("gives null and does not throw for the property id %s, remembered or not", async (property) => {
+    await storeTheList();
+    for (const size of ["thumb", "large"] as const) expect(await freshPickPhotoLink(ref(property, "k1"), size)).toBeNull();
+    // With a photo set for the list remembered.
+    expect((await freshPickPhotoLink(ref(ID1, "k1"), "thumb"))?.url).toBe(thumbLink(ID1, "k1"));
+    for (const size of ["thumb", "large"] as const) expect(await freshPickPhotoLink(ref(property, "k1"), size)).toBeNull();
   });
 
   it("asks the portal nothing for a thumbnail when the stored list has nothing for sale", async () => {
@@ -413,6 +476,39 @@ describe("freshPickPhotoLink: what it refuses", () => {
     expect(await freshPickPhotoLink(ref(ID1, "#9"), size)).toBeNull();
     // The answer to the first question served the second.
     expect(portalReads()).toHaveLength(1);
+  });
+
+  it("asks for a thumb's own photos when the property joined the list after the photo index was read", async () => {
+    options.photoSets = { [ID2]: thumbSets()[ID2] };
+    await storeTheList();
+    expect((await freshPickPhotoLink(ref(ID2, "j1"), "thumb"))?.url).toBe(thumbLink(ID2, "j1"));
+    expect(setReads()).toHaveLength(1);
+    calls.length = 0;
+    const result = await freshPickPhotoLink(ref(ID1, "k1"), "thumb");
+    // The small rendition, though the single-property read has both.
+    expect(result?.url).toBe(thumbLink(ID1, "k1"));
+    expect(signIns()).toHaveLength(1);
+    expect(propertyReads()).toHaveLength(1);
+    expect(setReads()).toHaveLength(0);
+    expect(propertyReads()[0].body?.variables?.listingId).toBe(ID1);
+  });
+
+  it("does not ask for each property's photos when the list's photo index could not be read", async () => {
+    await storeTheList();
+    options.failPhotoSets = true;
+    expect(await freshPickPhotoLink(ref(ID1, "k1"), "thumb")).toBeNull();
+    expect(calls).toHaveLength(2);
+    expect(signIns()).toHaveLength(1);
+    expect(setReads()).toHaveLength(1);
+    expect(propertyReads()).toHaveLength(0);
+  });
+
+  it("gives null without a further request when the property is in the photo index but the photo key is not", async () => {
+    await storeTheList();
+    expect(await freshPickPhotoLink(ref(ID1, "k1"), "thumb")).not.toBeNull();
+    calls.length = 0;
+    expect(await freshPickPhotoLink(ref(ID1, "nope"), "thumb")).toBeNull();
+    expect(calls).toHaveLength(0);
   });
 
   it("gives null for a photo of another property", async () => {
@@ -566,6 +662,50 @@ describe("freshPickPhotoLink: how long a link is kept", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("passes on only https links from what the store holds", async () => {
+    const until = NOW.getTime() + 10 * MINUTE;
+    const entry = (photos: unknown[]) => JSON.stringify({ v: 1, until, value: { [ID1]: photos } });
+    await backend.set(
+      keys.realtorPhotos(link.key, "all"),
+      entry([
+        { key: "k1", label: null, medium: "http://photos.example.test/plain.jpg", large: "https://photos.example.test/big.jpg" },
+        { key: "k2", label: null, medium: "javascript:alert(1)", large: null },
+        { key: "k3", label: null, medium: 7, large: { href: "https://photos.example.test/x.jpg" } },
+      ]),
+      600,
+    );
+    // The other rendition when that one is fine, else nothing.
+    expect(await freshPickPhotoLink(ref(ID1, "k1"), "thumb")).toEqual({ url: "https://photos.example.test/big.jpg", until });
+    expect(await freshPickPhotoLink(ref(ID1, "k2"), "thumb")).toBeNull();
+    expect(await freshPickPhotoLink(ref(ID1, "k3"), "thumb")).toBeNull();
+    expect(setReads()).toHaveLength(0);
+
+    await backend.set(
+      keys.realtorPhotos(link.key, ID1),
+      JSON.stringify({
+        v: 1,
+        until,
+        value: [
+          { key: "k1", label: null, medium: "https://photos.example.test/small.jpg", large: "http://photos.example.test/plain.jpg" },
+          { key: "k2", label: null, medium: "ftp://photos.example.test/a.jpg", large: "//photos.example.test/b.jpg" },
+        ],
+      }),
+      600,
+    );
+    expect(await freshPickPhotoLink(ref(ID1, "k1"), "large")).toEqual({ url: "https://photos.example.test/small.jpg", until });
+    expect(await freshPickPhotoLink(ref(ID1, "k2"), "large")).toBeNull();
+    expect(propertyReads()).toHaveLength(0);
+  });
+
+  it("counts a stored entry without a value as a remembered failure: null, no throw, no request", async () => {
+    const until = NOW.getTime() + 10 * MINUTE;
+    await backend.set(keys.realtorPhotos(link.key, "all"), JSON.stringify({ v: 1, until }), 600);
+    await backend.set(keys.realtorPhotos(link.key, ID1), JSON.stringify({ v: 1, until }), 600);
+    expect(await freshPickPhotoLink(ref(ID1, "k1"), "thumb")).toBeNull();
+    expect(await freshPickPhotoLink(ref(ID1, "k1"), "large")).toBeNull();
+    expect(portalReads()).toHaveLength(0);
+  });
+
   it.each([
     ["an entry that is out of date", { v: 1, until: NOW.getTime(), value: {} }],
     ["an entry of another version", { v: 2, until: NOW.getTime() + 10 * MINUTE, value: {} }],
@@ -698,26 +838,6 @@ describe("freshPickPhotoLink: when the portal cannot be read", () => {
       throw new TypeError("socket hang up");
     });
     expect(await freshPickPhotoLink(ref(ID1, "k1"), "thumb")).toBeNull();
-  });
-
-  it("logs by kind only, and remembers the failure, when something other than a portal failure goes wrong", async () => {
-    ({ calls } = stubFetch((call) => {
-      if (isSignIn(call)) {
-        const body = new ReadableStream({
-          start(controller) {
-            controller.error(new TypeError(`boom ${TEST_TOKEN} ${TEST_SESSION} ${TEST_EMAIL}`));
-          },
-        });
-        return new Response(body, { status: 200 });
-      }
-      return portalResponder(options)(call);
-    }));
-    expect(await freshPickPhotoLink(ref(ID1, "k1"), "thumb")).toBeNull();
-    const first = calls.length;
-    expect(logs.text()).toContain("[listings:onehome] photos: reading failed (TypeError)");
-    for (const secret of [TEST_TOKEN, TEST_SESSION, TEST_EMAIL, "boom"]) expect(logs.text()).not.toContain(secret);
-    expect(await freshPickPhotoLink(ref(ID1, "k1"), "thumb")).toBeNull();
-    expect(calls).toHaveLength(first);
   });
 
   it("leaves no secret in the log for the failures the portal can send", async () => {
@@ -1158,5 +1278,73 @@ describe("with two links", () => {
     expect(calls.filter(isSignIn).map((c) => c.body?.emailToken)).toEqual([TOKEN_2]);
     // A property of the first link is not reachable through the second link's address.
     expect(await freshPickPhotoLink({ list: second.key, property: ID1, photo: "k1" }, "large")).toBeNull();
+  });
+});
+
+describe("freshPickPhotoLink: when something other than a portal failure goes wrong", () => {
+  type PhotosModule = typeof import("./photos");
+  let fresh: PhotosModule;
+  let freshBackend: MemoryBackend;
+  let freshIndex: typeof import("./index");
+
+  /** The modules are loaded again, so that the mocked ones are the ones photos.ts uses. */
+  async function load(mocks: () => void): Promise<void> {
+    vi.resetModules();
+    mocks();
+    const freshStore = await import("../../store");
+    freshBackend = new MemoryBackend();
+    freshStore.setStoreForTests(new freshStore.Store(freshBackend));
+    freshIndex = await import("./index");
+    fresh = await import("./photos");
+  }
+
+  afterEach(async () => {
+    const freshStore = await import("../../store");
+    freshStore.setStoreForTests(undefined);
+    vi.doUnmock("./onehome");
+    vi.doUnmock("./index");
+    vi.resetModules();
+  });
+
+  it("logs by kind only, and remembers the failure, when fetching the photos throws something else", async () => {
+    let asked = 0;
+    await load(() => {
+      vi.doMock("./onehome", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("./onehome")>()),
+        readPortalPhotos: () => {
+          asked += 1;
+          throw new TypeError(`boom ${TEST_TOKEN} ${TEST_SESSION} ${TEST_EMAIL}`);
+        },
+      }));
+    });
+    await freshIndex.loadRealtorLists({ demo: false, now: NOW });
+    expect(await fresh.freshPickPhotoLink(ref(ID1, "k1"), "large")).toBeNull();
+    expect(asked).toBe(1);
+    expect(logs.text()).toContain("[listings:onehome] photos: reading failed (TypeError)");
+    for (const secret of [TEST_TOKEN, TEST_SESSION, TEST_EMAIL, "boom"]) expect(logs.text()).not.toContain(secret);
+    // Remembered for 3 minutes, in the store as well.
+    expect(await fresh.freshPickPhotoLink(ref(ID1, "k2"), "large")).toBeNull();
+    expect(asked).toBe(1);
+    const stored = JSON.parse((await freshBackend.get(keys.realtorPhotos(link.key, ID1))) as string);
+    expect(stored).toEqual({ v: 1, until: NOW.getTime() + 3 * MINUTE, value: null });
+    advance(3 * MINUTE);
+    expect(await fresh.freshPickPhotoLink(ref(ID1, "k1"), "large")).toBeNull();
+    expect(asked).toBe(2);
+  });
+
+  it("logs by kind only, and treats the property as not on the list, when the stored list cannot be read", async () => {
+    await load(() => {
+      vi.doMock("./index", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("./index")>()),
+        storedRealtorList: () => {
+          throw new RangeError(`broken ${TEST_TOKEN} ${TEST_SESSION} ${TEST_EMAIL}`);
+        },
+      }));
+    });
+    calls.length = 0;
+    expect(await fresh.freshPickPhotoLink(ref(ID1, "k1"), "large")).toBeNull();
+    expect(logs.text()).toContain("[listings:onehome] photos: the stored list could not be read (RangeError)");
+    for (const secret of [TEST_TOKEN, TEST_SESSION, TEST_EMAIL, "broken"]) expect(logs.text()).not.toContain(secret);
+    expect(calls).toHaveLength(0);
   });
 });

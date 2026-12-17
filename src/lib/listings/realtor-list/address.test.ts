@@ -106,11 +106,11 @@ describe("addressKey", () => {
       { number: "7551", street: ["no", "name", "rd"], unit: null, zip: "44077" },
     ],
     [
-      "building and unit fold together",
+      "building and unit keep a break between the two numbers",
       "7551 Example Ave Bldg 3 Unit 12",
       null,
       "44077",
-      { number: "7551", street: ["example", "ave"], unit: "312", zip: "44077" },
+      { number: "7551", street: ["example", "ave"], unit: "3-12", zip: "44077" },
     ],
     [
       "Saint and St. at the start of a street name",
@@ -122,6 +122,62 @@ describe("addressKey", () => {
     ["hidden address", "Address not disclosed", null, "44077", { number: null, street: [], unit: null, zip: "44077" }],
     ["empty line", "", null, "", { number: null, street: [], unit: null, zip: null }],
     ["no house number", "Example Ave", null, "44077", { number: null, street: [], unit: null, zip: "44077" }],
+    [
+      "floor is a unit designator",
+      "5 Example Blvd Floor 3",
+      null,
+      "44077",
+      { number: "5", street: ["example", "blvd"], unit: "3", zip: "44077" },
+    ],
+    [
+      "Lot followed by a street word stays in the street",
+      "10 Parking Lot Rd",
+      null,
+      "44077",
+      { number: "10", street: ["parking", "lot", "rd"], unit: null, zip: "44077" },
+    ],
+    [
+      "Lot followed by a number is a unit",
+      "22 Example Rd Lot 14",
+      null,
+      "44077",
+      { number: "22", street: ["example", "rd"], unit: "14", zip: "44077" },
+    ],
+    [
+      "No followed by a number is a unit",
+      "22 Example Rd No 7",
+      null,
+      "44077",
+      { number: "22", street: ["example", "rd"], unit: "7", zip: "44077" },
+    ],
+    [
+      "No as the first street word, with a real unit later",
+      "9 No Name Rd Unit 3",
+      null,
+      "44077",
+      { number: "9", street: ["no", "name", "rd"], unit: "3", zip: "44077" },
+    ],
+    [
+      "Space as the first street word, with a real unit later",
+      "12 Space Center Blvd Apt 2",
+      null,
+      "44077",
+      { number: "12", street: ["space", "center", "blvd"], unit: "2", zip: "44077" },
+    ],
+    [
+      "Fl as the first street word is the street name",
+      "12 Fl Rd",
+      null,
+      "44077",
+      { number: "12", street: ["fl", "rd"], unit: null, zip: "44077" },
+    ],
+    [
+      "Space followed by a single letter is a unit",
+      "22 Example Rd Space B",
+      null,
+      "44077",
+      { number: "22", street: ["example", "rd"], unit: "B", zip: "44077" },
+    ],
   ])("%s", (_label, line, unit, zip, expected) => {
     expect(addressKey({ line, unit, zip })).toEqual(expected);
   });
@@ -135,7 +191,20 @@ describe("addressKey", () => {
     ["E9", "E9"],
     ["12-C", "12C"],
     ["Ste. 200", "200"],
-    ["Bldg 3 Unit 12", "312"],
+    ["Bldg 3 Unit 12", "3-12"],
+    ["3-12", "3-12"],
+    ["312", "312"],
+    ["Unit 4-B", "4B"],
+    ["#4B", "4B"],
+    ["Unit A-12", "A12"],
+    ["Unit 0502", "502"],
+    ["Unit 05B", "5B"],
+    ["0", "0"],
+    ["00", "0"],
+    ["Unit 120", "120"],
+    ["Floor 3", "3"],
+    ["Fl 3", "3"],
+    ["U410", "U410"],
     ["unit #12", "12"],
     ["N/A", null],
     ["", null],
@@ -478,5 +547,189 @@ describe("findSameProperty", () => {
     ];
     expect(findSameProperty(subject({ line: "7551 Larkspur Ave" }), candidates)).toBeNull();
     expect(findSameProperty(subject({ line: "7551 Larkspur Ave", location: null }), candidates)).toBeNull();
+  });
+});
+
+describe("sameProperty: a street-type word inside the street name", () => {
+  // Same number and ZIP, about 11 m apart, same price and size.
+  it.each<[string, SubjectInput, SubjectInput, boolean]>([
+    ["Oak Ridge Dr vs Oak Ridge", { line: "10 Oak Ridge Dr #4" }, { line: "10 Oak Ridge #4" }, true],
+    [
+      "Larkspur Commons Drive vs Larkspur Commons",
+      { line: "412 Larkspur Commons Drive", unit: "2B" },
+      { line: "412 Larkspur Commons", unit: "2B" },
+      true,
+    ],
+    ["with a directional on both sides", { line: "10 N Oak Ridge Dr" }, { line: "10 Oak Ridge N" }, true],
+    ["conflicting directionals", { line: "10 N Oak Ridge Dr" }, { line: "10 S Oak Ridge" }, false],
+    [
+      "Bellwether Pointe vs Bellwether Pointe Dr",
+      { line: "940 Bellwether Pointe" },
+      { line: "940 Bellwether Pointe Dr" },
+      true,
+    ],
+    ["Oak Ridge Dr vs Oak Ridge Ct", { line: "10 Oak Ridge Dr" }, { line: "10 Oak Ridge Ct" }, false],
+    ["Park Pl vs Park Ave", { line: "10 Park Pl" }, { line: "10 Park Ave" }, false],
+    ["N Main St vs S Main St", { line: "10 N Main St" }, { line: "10 S Main St" }, false],
+    ["two extra words is not a dropped type", { line: "10 Oak Ridge Dr Ct" }, { line: "10 Oak Ridge" }, false],
+    ["different units", { line: "10 Oak Ridge Dr #4" }, { line: "10 Oak Ridge #5" }, false],
+  ])("%s", (_label, a, b, expected) => {
+    expectSame(subject({ ...a, location: north(0) }), subject({ ...b, location: north(11) }), expected);
+  });
+
+  it("needs the partial-street distance", () => {
+    const a = subject({ line: "10 Oak Ridge Dr #4", location: north(0) });
+    expectSame(a, subject({ line: "10 Oak Ridge #4", location: north(140) }), true);
+    expectSame(a, subject({ line: "10 Oak Ridge #4", location: north(200) }), false);
+    expectSame(a, subject({ line: "10 Oak Ridge #4", location: null }), false);
+  });
+});
+
+describe("sameProperty: no unit on either side", () => {
+  const unitless = (overrides: Partial<SubjectInput> = {}) =>
+    subject({
+      line: "1651 Example Ave",
+      location: north(0),
+      price: 250_000,
+      sqft: 1100,
+      ...overrides,
+    });
+
+  it.each<[string, Partial<SubjectInput>, Partial<SubjectInput>, boolean]>([
+    [
+      "very different price and size",
+      { price: 150_000, sqft: 700 },
+      { price: 249_000, sqft: 1500, location: north(11) },
+      false,
+    ],
+    ["price 30% apart, size unknown on one side", {}, { price: 175_000, sqft: null, location: north(11) }, false],
+    [
+      "price 30% apart, size unknown on both",
+      { sqft: null },
+      { price: 175_000, sqft: null, location: north(11) },
+      false,
+    ],
+    ["price 30% apart, size 20% apart", {}, { price: 175_000, sqft: 880, location: north(11) }, false],
+    ["price 30% apart, same size (feeds disagree on price)", {}, { price: 175_000, location: north(11) }, true],
+    ["price 30% apart, size 10% apart", {}, { price: 175_000, sqft: 990, location: north(11) }, true],
+    ["same price, size 40% apart", {}, { sqft: 660, location: north(11) }, true],
+    ["price 10% apart (a price cut), size unknown", {}, { price: 225_000, sqft: null, location: north(11) }, true],
+    ["price 10% apart, size 30% apart", {}, { price: 225_000, sqft: 770, location: north(11) }, true],
+    ["same price and size", {}, { location: north(11) }, true],
+  ])("%s", (_label, a, b, expected) => {
+    expectSame(unitless(a), unitless(b), expected);
+  });
+
+  it("does not apply when both sides name the same unit", () => {
+    expectSame(
+      unitless({ line: "1651 Example Ave Unit 3", price: 150_000, sqft: 700 }),
+      unitless({ unit: "3", price: 249_000, sqft: 1500 }),
+      true,
+    );
+  });
+});
+
+describe("sameProperty: unit spellings", () => {
+  it.each<[string, SubjectInput, SubjectInput, boolean]>([
+    ["Bldg 3 Unit 12 vs Unit 312", { line: "77 Example Rd Bldg 3 Unit 12" }, { line: "77 Example Rd Unit 312" }, false],
+    [
+      "Bldg 3 Unit 12 in the line vs the unit field",
+      { line: "77 Example Rd Bldg 3 Unit 12" },
+      { line: "77 Example Rd", unit: "Bldg 3 Unit 12" },
+      true,
+    ],
+    // A hyphen between two numbers reads as building-unit, the same as the spelled-out form.
+    ["Bldg 3 Unit 12 vs 3-12", { line: "77 Example Rd Bldg 3 Unit 12" }, { line: "77 Example Rd", unit: "3-12" }, true],
+    ["3-12 vs 312", { line: "77 Example Rd", unit: "3-12" }, { line: "77 Example Rd", unit: "312" }, false],
+    ["Unit 4-B vs Unit 4B", { line: "77 Example Rd Unit 4-B" }, { line: "77 Example Rd", unit: "Unit 4B" }, true],
+    ["Unit 4-B vs #4B", { line: "77 Example Rd Unit 4-B" }, { line: "77 Example Rd #4B" }, true],
+    ["Unit A-12 vs A12", { line: "77 Example Rd Unit A-12" }, { line: "77 Example Rd", unit: "A12" }, true],
+    ["Unit 0502 vs 502", { line: "77 Example Rd Unit 0502" }, { line: "77 Example Rd", unit: "502" }, true],
+    ["Unit 05B vs 5B", { line: "77 Example Rd Unit 05B" }, { line: "77 Example Rd", unit: "5B" }, true],
+    ["Unit 12 vs Unit 120", { line: "77 Example Rd Unit 12" }, { line: "77 Example Rd", unit: "Unit 120" }, false],
+    ["Unit 0 vs Unit 00", { line: "77 Example Rd Unit 0" }, { line: "77 Example Rd", unit: "00" }, true],
+    ["unit 0 vs unit 1", { line: "77 Example Rd", unit: "0" }, { line: "77 Example Rd", unit: "1" }, false],
+    ["U410 vs 410", { line: "77 Example Rd", unit: "U410" }, { line: "77 Example Rd", unit: "410" }, false],
+    ["#Unit 1908 vs Apt 1908", { line: "1651 Example Avenue #Unit 1908" }, { line: "1651 Example Ave Apt 1908" }, true],
+    ["unit field Unit 2B vs line #2B", { line: "77 Example Rd", unit: "Unit 2B" }, { line: "77 Example Rd #2B" }, true],
+    ["Floor 3 vs Floor 4", { line: "5 Example Blvd Floor 3" }, { line: "5 Example Blvd Floor 4" }, false],
+    ["Floor 3 vs unit field 3", { line: "5 Example Blvd Floor 3" }, { line: "5 Example Blvd", unit: "3" }, true],
+    ["Lot 14 vs Lot 15", { line: "22 Example Rd Lot 14" }, { line: "22 Example Rd Lot 15" }, false],
+    ["No 7 vs unit field 7", { line: "22 Example Rd No 7" }, { line: "22 Example Rd", unit: "7" }, true],
+    ["Parking Lot Rd vs Parking Lot Road", { line: "10 Parking Lot Rd" }, { line: "10 Parking Lot Road" }, true],
+  ])("%s", (_label, a, b, expected) => {
+    expectSame(subject({ ...a, location: north(0) }), subject({ ...b, location: north(11) }), expected);
+  });
+});
+
+describe("sameProperty: equal street text without a distance", () => {
+  it.each<[string, SubjectInput, SubjectInput, boolean]>([
+    [
+      "one side with neither ZIP nor coordinates",
+      { line: "12 Main St", unit: "4", zip: "", location: null },
+      { line: "12 Main St", unit: "4", zip: "44999" },
+      false,
+    ],
+    [
+      "no ZIP on either side, no coordinates",
+      { line: "12 Main St", zip: "", location: null },
+      { line: "12 Main St", zip: "", location: null },
+      false,
+    ],
+    [
+      "same ZIP, coordinates on one side",
+      { line: "12 Main St", unit: "4", location: null },
+      { line: "12 Main St", unit: "4" },
+      true,
+    ],
+    [
+      "no ZIP on one side, but close coordinates",
+      { line: "12 Main St", unit: "4", zip: "" },
+      { line: "12 Main St", unit: "4" },
+      true,
+    ],
+  ])("%s", (_label, a, b, expected) => {
+    expectSame(subject(a), subject(b), expected);
+  });
+});
+
+describe("findSameProperty: normalized units", () => {
+  type Candidate = MatchSubject & { id: string };
+  const candidate = (id: string, input: SubjectInput): Candidate => ({
+    id,
+    ...subject(input),
+  });
+
+  it("treats 0502 and 502 as one key: the clearly nearest decides, else null", () => {
+    const pick = subject({ line: "77 Example Rd", unit: "502" });
+    expect(
+      findSameProperty(pick, [
+        candidate("padded", {
+          line: "77 Example Rd Unit 0502",
+          location: north(10),
+        }),
+        candidate("plain", { line: "77 Example Rd #502", location: north(12) }),
+      ]),
+    ).toBeNull();
+    expect(
+      findSameProperty(pick, [
+        candidate("padded", {
+          line: "77 Example Rd Unit 0502",
+          location: north(10),
+        }),
+        candidate("plain", {
+          line: "77 Example Rd #502",
+          location: north(500),
+        }),
+      ])?.id,
+    ).toBe("padded");
+  });
+
+  it("tells building 3 unit 12 apart from unit 312", () => {
+    const found = findSameProperty(subject({ line: "77 Example Rd", unit: "Bldg 3 Unit 12" }), [
+      candidate("312", { line: "77 Example Rd Unit 312" }),
+      candidate("3-12", { line: "77 Example Rd Bldg 3 Unit 12" }),
+    ]);
+    expect(found?.id).toBe("3-12");
   });
 });

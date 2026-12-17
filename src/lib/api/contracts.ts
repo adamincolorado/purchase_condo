@@ -136,6 +136,11 @@ export interface RealtorListSummary {
   dropped: number;
   /** For-sale ones too far from this search's center to belong to it; a search nearer to them shows them. */
   outOfArea: number;
+  /**
+   * For-sale ones only the list has, not shown because the list could not be read again for too
+   * long to trust that they are still for sale. Absent in answers stored before this was counted.
+   */
+  heldBack?: number;
   /** Why the list could not be read or refreshed, in words for the owner; null when all is well. */
   problem: string | null;
 }

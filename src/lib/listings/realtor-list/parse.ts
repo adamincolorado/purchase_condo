@@ -40,9 +40,14 @@ function letters(value: string | null): string {
 
 /** "Closed" is the industry's word for sold; some boards write "Sold", and a leased home is as gone as a sold one. */
 const SOLD = /sold|closed|leased|rented/;
-/** Any of these means a buyer cannot simply make an offer today. */
+/**
+ * Any of these means a buyer cannot simply make an offer today. Boards word
+ * "a seller has already said yes to someone" in many ways: under agreement,
+ * accepted offer, active with offer, deposit taken, bumpable, first right of
+ * refusal, application received.
+ */
 const NOT_AVAILABLE =
-  /pend|conting|contract|expir|withdr|cancel|hold|terminat|offmarket|delet|incomplete|kickout|backup|option/;
+  /pend|conting|contract|expir|withdr|cancel|hold|terminat|offmarket|delet|incomplete|kickout|backup|option|agree|accept|offer|deposit|bump|refus|applic/;
 /** Ways of saying "on the market". */
 const AVAILABLE: ReadonlySet<string> = new Set([
   "active",

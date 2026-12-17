@@ -48,6 +48,27 @@ describe("realtorListNote", () => {
     expect(note({ dropped: 3, forSale: 18 }).summary).toContain("3 could not be shown.");
   });
 
+  it("adds nothing for a heldBack of 0 or none at all", () => {
+    const plain = note().summary;
+    expect(note({ heldBack: 0 }).summary).toBe(plain);
+    expect(note({ heldBack: undefined }).summary).toBe(plain);
+    expect(plain).not.toContain("held back");
+  });
+
+  it("says how many are held back until the list can be read again", () => {
+    expect(note({ heldBack: 1, forSale: 16 }).summary).toContain("4 were added, 1 is held back until the list can be read again.");
+    expect(note({ heldBack: 3, forSale: 18 }).summary).toContain("4 were added, 3 are held back until the list can be read again.");
+  });
+
+  it("puts the held-back clause after the too-far clause", () => {
+    expect(note({ outOfArea: 2, heldBack: 3, forSale: 20 }).summary).toContain(
+      "4 were added, 2 are too far from this search's center to include, 3 are held back until the list can be read again.",
+    );
+    expect(note({ dropped: 1, outOfArea: 1, heldBack: 1, forSale: 18 }).summary).toContain(
+      "1 could not be shown, 1 is too far from this search's center to include, 1 is held back until the list can be read again. Left out",
+    );
+  });
+
   it("says when nothing on the list is for sale", () => {
     expect(note({ total: 5, forSale: 0, sold: 5, offMarket: 0, matched: 0, added: 0 }).summary).toBe(
       "Realtor's list: 5 properties. None are for sale. Left out: 5 sold. Read Dec 16, 2026.",

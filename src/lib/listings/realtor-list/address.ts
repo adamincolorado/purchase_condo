@@ -19,7 +19,8 @@ export interface AddressKey {
   /** Street name tokens after the house number and before any unit: lowercase, punctuation removed,
    *  directionals and street-type words in their short USPS form (["n", "example", "ave"]). */
   street: string[];
-  /** Unit without its designator, uppercased, letters and digits only ("12", "4B", "E9", "12C"); null when none. */
+  /** Unit without its designator, uppercased, letters and digits plus "-" where two numbers meet
+   *  ("12", "4B", "E9", "12C", "3-12" for building 3 unit 12), leading zeros dropped; null when none. */
   unit: string | null;
   /** First five digits of the ZIP; null when unknown. */
   zip: string | null;
@@ -29,6 +30,10 @@ const METERS_PER_MILE = 1609.344;
 
 /** One unit present, one absent: the records must also be this close (and equally priced). */
 const ONE_SIDED_UNIT_MAX_M = 75;
+/** No unit on either side: prices further apart than this fraction are different offers. */
+const UNITLESS_PRICE_TOLERANCE = 0.2;
+/** No unit on either side: sizes further apart than this fraction are different apartments. */
+const UNITLESS_SQFT_TOLERANCE = 0.15;
 /** Different known ZIPs are tolerated only for records this close (boundary or typo). */
 const ZIP_MISMATCH_MAX_M = 100;
 /** Identical text farther apart than this is two towns sharing a street name. */
@@ -122,23 +127,23 @@ const STREET_TYPES: Record<string, string> = {
   ext: "ext",
 };
 
-/** Words (and "#") that introduce a unit. */
-const UNIT_DESIGNATORS = new Set([
-  "#",
-  "unit",
-  "apt",
-  "apartment",
-  "suite",
-  "ste",
-  "no",
-  "number",
-  "bldg",
-  "building",
-  "lot",
-  "spc",
-  "space",
-  "trlr",
-]);
+/** Words (and "#") that always introduce a unit when they follow the street name. */
+const UNIT_DESIGNATORS = new Set(["#", "unit", "apt", "apartment", "suite", "ste", "bldg", "building", "trlr"]);
+
+/**
+ * Designator words that also occur in street names ("Parking Lot Rd", "Floor Ave"): they start a
+ * unit only when a unit value follows. Matches the list parser's designators plus "no" and "number".
+ */
+const AMBIGUOUS_DESIGNATORS = new Set(["lot", "spc", "space", "no", "number", "fl", "floor"]);
+
+function isDesignator(token: string): boolean {
+  return UNIT_DESIGNATORS.has(token) || AMBIGUOUS_DESIGNATORS.has(token);
+}
+
+/** A token that can be a unit value: has a digit, is a single letter, or is "#" before one. */
+function looksLikeUnitValue(token: string): boolean {
+  return token === "#" || /\d/.test(token) || /^[a-z]$/.test(token);
+}
 
 /** Unit field values that mean "no unit". */
 const EMPTY_UNIT = /^\s*(?:n\/a|none|-+)?\s*$/i;
@@ -156,19 +161,28 @@ function tokenize(text: string): string[] {
 }
 
 function unitFromTokens(tokens: readonly string[]): string | null {
-  // Every designator is dropped, so "Bldg 3 Unit 12" folds to "312" the same way on both feeds.
-  const kept = tokens.filter((t) => !UNIT_DESIGNATORS.has(t)).join("");
-  const unit = kept.replace(/[^a-z0-9]/g, "").toUpperCase();
+  const pieces = tokens.filter((t) => !isDesignator(t)).flatMap((t) => t.match(/[a-z0-9]+/g) ?? []);
+  // Where a number meets a number across a space or punctuation the break is kept, so building 3
+  // unit 12 ("3-12") stays apart from unit 312; "4-B" and "A-12" still fold to "4B" and "A12".
+  let unit = "";
+  for (const piece of pieces) {
+    if (/\d$/.test(unit) && /^\d/.test(piece)) unit += "-";
+    unit += piece;
+  }
+  // Leading zeros of a number are padding ("0502" is 502); an all-zero unit stays "0", not "none".
+  unit = unit.replace(/(^|-)0+(?=\d)/g, "$1").toUpperCase();
   return unit.length > 0 ? unit : null;
 }
 
 /** Index where the line's unit tail starts, or -1. `tokens` start right after the house number. */
 function unitTailStart(tokens: readonly string[]): number {
-  for (let i = 0; i < tokens.length; i++) {
+  for (let i = 0; i < tokens.length - 1; i++) {
     const t = tokens[i];
-    if (!UNIT_DESIGNATORS.has(t) || i === tokens.length - 1) continue;
+    if (t === "#") return i;
     // A designator word as the first street word is the street name itself ("No Name Rd", "Lot Ln").
-    if (t === "#" || i >= 1) return i;
+    if (i === 0) continue;
+    if (UNIT_DESIGNATORS.has(t)) return i;
+    if (AMBIGUOUS_DESIGNATORS.has(t) && looksLikeUnitValue(tokens[i + 1])) return i;
   }
   return -1;
 }
@@ -214,16 +228,43 @@ interface StreetParts {
 const TYPE_VALUES = new Set(Object.values(STREET_TYPES));
 const DIRECTIONAL_VALUES = new Set(Object.values(DIRECTIONALS));
 
-/** Split into [predirectional] name [type] [postdirectional], never consuming the last name word. */
-function streetParts(street: readonly string[]): StreetParts {
+/** Split off a leading and a trailing directional, never consuming the last name word. */
+function directionalParts(street: readonly string[]): StreetParts {
   const tokens = [...street];
   let pre: string | null = null;
   let post: string | null = null;
-  let type: string | null = null;
   if (tokens.length > 1 && DIRECTIONAL_VALUES.has(tokens[0])) pre = tokens.shift() ?? null;
   if (tokens.length > 1 && DIRECTIONAL_VALUES.has(tokens[tokens.length - 1])) post = tokens.pop() ?? null;
-  if (tokens.length > 1 && TYPE_VALUES.has(tokens[tokens.length - 1])) type = tokens.pop() ?? null;
-  return { pre, core: tokens, type, post };
+  return { pre, core: tokens, type: null, post };
+}
+
+/** Split into [predirectional] name [type] [postdirectional], never consuming the last name word. */
+function streetParts(street: readonly string[]): StreetParts {
+  const parts = directionalParts(street);
+  const tokens = parts.core;
+  if (tokens.length > 1 && TYPE_VALUES.has(tokens[tokens.length - 1])) parts.type = tokens.pop() ?? null;
+  return parts;
+}
+
+/**
+ * One side has one more trailing street-type word than the other, all else equal ("Oak Ridge Dr" /
+ * "Oak Ridge"): the shorter side's last word may be part of the name with its real type dropped.
+ */
+function droppedTrailingType(a: readonly string[], b: readonly string[]): boolean {
+  const pa = directionalParts(a);
+  const pb = directionalParts(b);
+  if (!partsCompatible(pa, pb)) return false;
+  const [short, long] = pa.core.length < pb.core.length ? [pa.core, pb.core] : [pb.core, pa.core];
+  return (
+    short.length >= 1 &&
+    long.length === short.length + 1 &&
+    TYPE_VALUES.has(long[long.length - 1]) &&
+    sameTokens(long.slice(0, -1), short)
+  );
+}
+
+function sameTokens(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((t, i) => t === b[i]);
 }
 
 function compatible(a: string | null, b: string | null): boolean {
@@ -268,10 +309,6 @@ function spellingVariants(a: readonly string[], b: readonly string[]): boolean {
   return ja.some((t) => jb.includes(t));
 }
 
-function sameTokens(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((t, i) => t === b[i]);
-}
-
 function usableLocation(location: LatLng | null): LatLng | null {
   if (location === null) return null;
   if (!Number.isFinite(location.lat) || !Number.isFinite(location.lng)) return null;
@@ -289,6 +326,18 @@ function within(meters: number | null, max: number): boolean {
   return meters !== null && meters <= max;
 }
 
+function usableAmount(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** Both amounts known and within `tolerance` of the larger one. */
+function amountsAgree(a: number | null, b: number | null, tolerance: number): boolean {
+  const x = usableAmount(a);
+  const y = usableAmount(b);
+  if (x === null || y === null) return false;
+  return Math.abs(x - y) <= tolerance * Math.max(x, y);
+}
+
 function sameKeyedProperty(a: MatchSubject, ka: AddressKey, b: MatchSubject, kb: AddressKey): boolean {
   const meters = metersBetween(a.location, b.location);
 
@@ -301,6 +350,13 @@ function sameKeyedProperty(a: MatchSubject, ka: AddressKey, b: MatchSubject, kb:
 
   if (ka.number !== kb.number) return false;
 
+  // Neither feed names a unit: two apartments in one building would look identical, so the offer
+  // must back the match. Price or size agreeing is enough; feeds lag each other on price cuts.
+  if (ka.unit === null && kb.unit === null) {
+    const priceAgrees = amountsAgree(a.price, b.price, UNITLESS_PRICE_TOLERANCE);
+    if (!priceAgrees && !amountsAgree(a.sqft, b.sqft, UNITLESS_SQFT_TOLERANCE)) return false;
+  }
+
   if ((ka.unit === null) !== (kb.unit === null)) {
     if (a.price !== b.price) return false;
     if (meters !== null && meters > ONE_SIDED_UNIT_MAX_M) return false;
@@ -308,9 +364,14 @@ function sameKeyedProperty(a: MatchSubject, ka: AddressKey, b: MatchSubject, kb:
 
   if (ka.zip !== null && kb.zip !== null && ka.zip !== kb.zip && !within(meters, ZIP_MISMATCH_MAX_M)) return false;
 
-  if (sameTokens(ka.street, kb.street)) return meters === null || meters <= SAME_TEXT_MAX_M;
+  if (sameTokens(ka.street, kb.street)) {
+    if (meters !== null) return meters <= SAME_TEXT_MAX_M;
+    // Without a distance only an equal ZIP keeps the same street text in another town out.
+    return ka.zip !== null && ka.zip === kb.zip;
+  }
 
   if (meters === null) return false;
+  if (meters <= PARTIAL_STREET_MAX_M && droppedTrailingType(ka.street, kb.street)) return true;
   const pa = streetParts(ka.street);
   const pb = streetParts(kb.street);
   // Contradicting directionals or types (N vs S Main, Example Ave vs Example Ct) are different streets

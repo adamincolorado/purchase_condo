@@ -33,6 +33,7 @@ const link = parsePortalLink(TEST_LINK) as PortalLink;
 /** What one read of the mixed list costs: sign-in, saved search, one page of listings, and the photo index of the for-sale rows. */
 const READ = 4;
 const EARLIER_COPY = "The copy read earlier is used until the list can be read again.";
+const TOO_OLD = "too old to say what is still for sale";
 
 let backend: MemoryBackend;
 let portal: Responder;
@@ -320,12 +321,25 @@ describe("loadRealtorLists when the portal fails", () => {
     expect(lists?.totals.problem).not.toContain(EARLIER_COPY);
   });
 
-  it("still uses a stored copy that is 13 days old", async () => {
+  it("still uses a stored copy that is 13 days old, but only to mark: it is too old to vouch", async () => {
     await loadRealtorLists({ demo: false, now: NOW });
     portal = fail500;
     const lists = await loadRealtorLists({ demo: false, now: at(13 * 24) });
-    expect(lists?.picks).toHaveLength(3);
-    expect(lists?.totals.problem).toContain(EARLIER_COPY);
+    expect(lists?.markOnly).toHaveLength(3);
+    expect(lists?.picks).toEqual([]);
+    expect(lists?.totals.problem).toContain(TOO_OLD);
+    expect(lists?.totals.problem).not.toContain(EARLIER_COPY);
+    expect(lists?.totals.fetchedAt).toBe(NOW.toISOString());
+  });
+
+  it("does not use a copy at all after 14 days: neither picks nor marks", async () => {
+    await loadRealtorLists({ demo: false, now: NOW });
+    portal = fail500;
+    const lists = await loadRealtorLists({ demo: false, now: at(14 * 24 + 1) });
+    expect(lists?.picks).toEqual([]);
+    expect(lists?.markOnly).toEqual([]);
+    expect(lists?.totals.fetchedAt).toBeNull();
+    expect(lists?.totals.problem).not.toContain(TOO_OLD);
   });
 
   it("never throws when the store's backend rejects every call", async () => {
@@ -376,6 +390,117 @@ describe("loadRealtorLists when the portal fails", () => {
   });
 });
 
+describe("loadRealtorLists: an old copy only marks", () => {
+  const fail500: Responder = () => json({ message: "down" }, 500);
+
+  /** Read the list at NOW, then load it `hours` later while the portal keeps failing. */
+  async function failingAfter(hours: number) {
+    await loadRealtorLists({ demo: false, now: NOW });
+    portal = fail500;
+    return loadRealtorLists({ demo: false, now: at(hours) });
+  }
+
+  it("keeps vouching at 72 hours: the properties are picks, nothing only marks, and the earlier-copy sentence ends the problem", async () => {
+    const lists = await failingAfter(72);
+    expect(lists?.picks.map((p) => p.id)).toEqual(["onehome:NOWTEST~1001", "onehome:NOWTEST~1002", "onehome:NOWTEST~1003"]);
+    expect(lists?.markOnly).toEqual([]);
+    expect(lists?.totals.problem?.endsWith(` ${EARLIER_COPY}`)).toBe(true);
+    expect(lists?.totals.problem).not.toContain(TOO_OLD);
+  });
+
+  it("vouches at 95 hours and no longer at exactly 96 (twice the default 48-hour refresh)", async () => {
+    const young = await failingAfter(95);
+    expect(young?.picks).toHaveLength(3);
+    expect(young?.markOnly).toEqual([]);
+
+    const old = await loadRealtorLists({ demo: false, now: at(96) });
+    expect(old?.picks).toEqual([]);
+    expect(old?.markOnly.map((p) => p.id)).toEqual(["onehome:NOWTEST~1001", "onehome:NOWTEST~1002", "onehome:NOWTEST~1003"]);
+    expect(old?.totals.problem).toContain(TOO_OLD);
+    expect(old?.totals.problem).not.toContain(EARLIER_COPY);
+  });
+
+  it("says the same at 120 hours", async () => {
+    const lists = await failingAfter(120);
+    expect(lists?.picks).toEqual([]);
+    expect(lists?.markOnly).toHaveLength(3);
+    expect(lists?.totals.problem).toContain(TOO_OLD);
+  });
+
+  it("puts the failure's own words before the old-copy sentence", async () => {
+    const expected = await unreachableMessage();
+    const lists = await failingAfter(100);
+    expect(lists?.totals.problem?.startsWith(expected)).toBe(true);
+    expect(lists?.totals.problem).toContain(TOO_OLD);
+  });
+
+  it("still describes the copy in use in the totals, old or not", async () => {
+    const good = await loadRealtorLists({ demo: false, now: NOW });
+    portal = fail500;
+    const old = await loadRealtorLists({ demo: false, now: at(100) });
+    expect(old?.totals).toEqual({ ...good?.totals, problem: old?.totals.problem });
+    expect(old?.totals).toMatchObject({ fetchedAt: NOW.toISOString(), total: 8, forSale: 4, sold: 1, offMarket: 3, unusable: 1 });
+  });
+
+  it("has nothing that only marks while the list reads fine", async () => {
+    const lists = await loadRealtorLists({ demo: false, now: NOW });
+    expect(lists?.markOnly).toEqual([]);
+    const later = await loadRealtorLists({ demo: false, now: at(49) });
+    expect(later?.markOnly).toEqual([]);
+    expect(later?.picks).toHaveLength(3);
+  });
+
+  it("goes back to picks as soon as the list can be read again", async () => {
+    const saved = portal;
+    await failingAfter(100);
+    portal = saved;
+    const lists = await loadRealtorLists({ demo: false, now: at(102) });
+    expect(lists?.picks).toHaveLength(3);
+    expect(lists?.markOnly).toEqual([]);
+    expect(lists?.totals.problem).toBeNull();
+  });
+
+  it("applies a floor of 24 hours when REALTOR_LIST_REFRESH_HOURS=1", async () => {
+    vi.stubEnv("REALTOR_LIST_REFRESH_HOURS", "1");
+    const young = await failingAfter(23);
+    expect(young?.picks).toHaveLength(3);
+    expect(young?.markOnly).toEqual([]);
+    const old = await loadRealtorLists({ demo: false, now: at(24) });
+    expect(old?.picks).toEqual([]);
+    expect(old?.markOnly).toHaveLength(3);
+    expect(old?.totals.problem).toContain(TOO_OLD);
+  });
+
+  it("allows twice the interval when REALTOR_LIST_REFRESH_HOURS=100: 199 hours vouch, 200 do not", async () => {
+    vi.stubEnv("REALTOR_LIST_REFRESH_HOURS", "100");
+    const young = await failingAfter(199);
+    expect(young?.picks).toHaveLength(3);
+    expect(young?.markOnly).toEqual([]);
+    const old = await loadRealtorLists({ demo: false, now: at(200) });
+    expect(old?.picks).toEqual([]);
+    expect(old?.markOnly).toHaveLength(3);
+  });
+
+  it("splits two lists by the age of each copy", async () => {
+    const other = TEST_LINK.replace(TEST_TOKEN, `TESTTOKEN${"c".repeat(48)}`).replace(TEST_SEARCH_ID, "66666666-7777-8888-9999-000000000000");
+    const otherLink = parsePortalLink(other) as PortalLink;
+    // The first list was read at NOW; the second only 60 hours later. Both then fail.
+    await loadRealtorLists({ demo: false, now: NOW });
+    vi.stubEnv("REALTOR_LIST_URLS", `${TEST_LINK} ${other}`);
+    portal = (call) => (isSignIn(call) && call.body?.emailToken === TEST_TOKEN ? json({}, 500) : portalResponder({ pages: [[portalRow("NOWTEST~3001", { StreetNumber: "17", StreetName: "Wexmoor", StreetSuffix: "Ct", UnitNumber: null })]] })(call));
+    await loadRealtorLists({ demo: false, now: at(60) });
+    expect(await backend.get(keys.realtorList(otherLink.key))).not.toBeNull();
+    portal = fail500;
+    const lists = await loadRealtorLists({ demo: false, now: at(100) });
+    // 100 hours: the first copy (read at 0) is old, the second (read at 60, 40 hours) is not.
+    expect(lists?.markOnly).toHaveLength(3);
+    expect(lists?.picks.map((p) => p.id)).toEqual(["onehome:NOWTEST~3001"]);
+    expect(lists?.totals.problem).toContain(TOO_OLD);
+    // The second list was read at 60 hours and is not asked again at 100: it has no problem to report.
+    expect(lists?.totals.problem).not.toContain(EARLIER_COPY);
+  });
+});
+
 describe("loadRealtorLists with two links", () => {
   const TOKEN_2 = `TESTTOKEN${"c".repeat(48)}`;
   const LINK_2 = `https://portal.onehome.com/en-US/properties/list?token=${TOKEN_2}&SMS=0&searchId=66666666-7777-8888-9999-000000000000`;
@@ -419,6 +544,15 @@ describe("loadRealtorLists with two links", () => {
     expect(both?.totals.fetchedAt).toBe(NOW.toISOString());
     expect(signInCalls().filter((c) => c.body?.emailToken === TEST_TOKEN)).toHaveLength(1);
     expect(signInCalls().filter((c) => c.body?.emailToken === TOKEN_2)).toHaveLength(1);
+  });
+
+  it("reads a link written twice with a different SMS value once, and counts its list once", async () => {
+    vi.stubEnv("REALTOR_LIST_URLS", `${TEST_LINK} ${TEST_LINK.replace("SMS=0", "SMS=1")}`);
+    const lists = await loadRealtorLists({ demo: false, now: NOW });
+    expect(calls).toHaveLength(READ);
+    expect(signInCalls()).toHaveLength(1);
+    expect(lists?.picks).toHaveLength(3);
+    expect(lists?.totals).toMatchObject({ total: 8, forSale: 4, sold: 1, offMarket: 3, unusable: 1 });
   });
 
   it("keeps each list under its own key", async () => {
@@ -480,6 +614,37 @@ describe("loadRealtorLists: stamp", () => {
     expect(second?.stamp).toBe(first?.stamp);
   });
 
+  it("changes when the same stored copy crosses the age after which it only marks", async () => {
+    await loadRealtorLists({ demo: false, now: NOW });
+    portal = () => json({}, 500);
+    const young = await loadRealtorLists({ demo: false, now: at(95) });
+    const old = await loadRealtorLists({ demo: false, now: at(97) });
+    expect(young?.totals.problem).not.toBe(old?.totals.problem);
+    expect(old?.stamp).not.toBe(young?.stamp);
+  });
+
+  it("changes at that age even when only the age differs: same copy, same failure message", async () => {
+    await loadRealtorLists({ demo: false, now: NOW });
+    portal = () => json({}, 500);
+    await loadRealtorLists({ demo: false, now: at(49) });
+    const young = await loadRealtorLists({ demo: false, now: at(95) });
+    const old = await loadRealtorLists({ demo: false, now: at(97) });
+    expect(young?.picks).toHaveLength(3);
+    expect(old?.markOnly).toHaveLength(3);
+    expect(old?.stamp).not.toBe(young?.stamp);
+  });
+
+  it("does not change between two calls that are both still young, or both old", async () => {
+    await loadRealtorLists({ demo: false, now: NOW });
+    portal = () => json({}, 500);
+    const fifty = await loadRealtorLists({ demo: false, now: at(50) });
+    const sixty = await loadRealtorLists({ demo: false, now: at(60) });
+    expect(sixty?.stamp).toBe(fifty?.stamp);
+    const hundred = await loadRealtorLists({ demo: false, now: at(100) });
+    const hundredTwenty = await loadRealtorLists({ demo: false, now: at(120) });
+    expect(hundredTwenty?.stamp).toBe(hundred?.stamp);
+  });
+
   it("differs between a different link", async () => {
     const a = await loadRealtorLists({ demo: false, now: NOW });
     vi.stubEnv("REALTOR_LIST_URLS", TEST_LINK.replace(TEST_SEARCH_ID, "99999999-2222-3333-4444-555555555555"));
@@ -501,6 +666,14 @@ describe("loadRealtorLists in demo mode", () => {
     expect(lists?.picks).toEqual(demo.picks);
     expect(lists?.totals).toMatchObject({ fetchedAt: NOW.toISOString(), total: demo.total, forSale: 3, sold: demo.sold, offMarket: demo.offMarket, unusable: 0, problem: null });
     expect(lists?.stamp).toBe("demo");
+    expect(lists?.markOnly).toEqual([]);
+  });
+
+  it("never has anything that only marks, however long ago now is from the demo list", async () => {
+    const lists = await loadRealtorLists({ demo: true, now: at(24 * 400) });
+    expect(lists?.markOnly).toEqual([]);
+    expect(lists?.picks).toHaveLength(3);
+    expect(calls).toHaveLength(0);
   });
 
   it("returns the demo list when REALTOR_LIST_URLS is empty, too", async () => {
@@ -520,7 +693,7 @@ describe("summarizeRealtorLists", () => {
   it("adds the merge's dropped picks and the unusable entries, and passes the rest through", () => {
     const summary = summarizeRealtorLists(
       { fetchedAt: NOW.toISOString(), total: 20, forSale: 12, sold: 5, offMarket: 3, unusable: 2, problem: "A problem." },
-      { matched: 4, added: 3, dropped: 1, outOfArea: 2 },
+      { matched: 4, added: 3, dropped: 1, outOfArea: 2, heldBack: 5 },
     );
     expect(summary).toEqual({
       fetchedAt: NOW.toISOString(),
@@ -532,6 +705,7 @@ describe("summarizeRealtorLists", () => {
       added: 3,
       dropped: 3,
       outOfArea: 2,
+      heldBack: 5,
       problem: "A problem.",
     });
     expect(summary).not.toHaveProperty("unusable");
@@ -540,7 +714,7 @@ describe("summarizeRealtorLists", () => {
   it("keeps a null fetchedAt and a null problem", () => {
     const summary = summarizeRealtorLists(
       { fetchedAt: null, total: 0, forSale: 0, sold: 0, offMarket: 0, unusable: 0, problem: null },
-      { matched: 0, added: 0, dropped: 0, outOfArea: 0 },
+      { matched: 0, added: 0, dropped: 0, outOfArea: 0, heldBack: 0 },
     );
     expect(summary).toMatchObject({ fetchedAt: null, problem: null, dropped: 0 });
   });
@@ -633,6 +807,110 @@ describe("readRealtorList: photos", () => {
     const data = await readRealtorList(link, NOW);
     expect(data.picks[0]).toMatchObject({ photos: [], photoCount: 0 });
   });
+  describe("with the copy in use until now", () => {
+    const pricier = (price: number) =>
+      photoRows().map((row) => (row.id === "NOWTEST~1001" ? { ...row, property: { ...(row.property as Record<string, unknown>), ListPrice: price } } : row));
+
+    async function firstRead() {
+      portal = portalResponder({ pages: [photoRows()], photoSets: index });
+      return readRealtorList(link, NOW);
+    }
+
+    it("keeps the photos of the previous copy for a pick whose photo index was not read, and takes the rest from the new read", async () => {
+      const first = await firstRead();
+      portal = portalResponder({ pages: [pricier(175_000)], photoSets: index, failPhotoSets: true });
+      const second = await readRealtorList(link, at(49), first);
+      expect(second.picks.map((p) => p.id)).toEqual(first.picks.map((p) => p.id));
+      for (const [i, pick] of second.picks.entries()) {
+        expect(pick.photos).toEqual(first.picks[i].photos);
+        expect(pick.photoCount).toBe(first.picks[i].photoCount);
+        expect(pick.photoLabels).toEqual(first.picks[i].photoLabels);
+      }
+      expect(second.picks[0].photos).toHaveLength(2);
+      expect(second.picks[1].photoCount).toBe(3);
+      expect(second.picks[0].price).toBe(175_000);
+      expect(first.picks[0].price).not.toBe(175_000);
+      expect(logs.text()).toContain("[listings:onehome] photos: 2 properties keep the photos known from the last read");
+    });
+
+    it("says 'keeps' for a single property", async () => {
+      const first = await firstRead();
+      portal = portalResponder({ pages: [photoRows()], photoSets: index, failPhotoSets: true });
+      const only = { ...first, picks: first.picks.slice(0, 1) };
+      await readRealtorList(link, at(49), only);
+      expect(logs.text()).toContain("[listings:onehome] photos: 1 property keeps the photos known from the last read");
+    });
+
+    it("changes nothing for a pick that is new on the list", async () => {
+      const first = await firstRead();
+      portal = portalResponder({ pages: [photoRows()], photoSets: index, failPhotoSets: true });
+      const second = await readRealtorList(link, at(49), { ...first, picks: first.picks.slice(0, 1) });
+      expect(second.picks[0].photos).toEqual(first.picks[0].photos);
+      // 1002 was not in the previous copy: it has the one photo the list row carries.
+      expect(second.picks[1].photos).toEqual([addressOf("NOWTEST~1002", "uno")]);
+      expect(second.picks[1].photoCount).toBe(1);
+      expect(logs.text()).toContain("1 property keeps the photos");
+    });
+
+    it("takes a shorter photo set that was read this time: no carry-over", async () => {
+      const first = await firstRead();
+      portal = portalResponder({ pages: [photoRows()], photoSets: { ...index, "NOWTEST~1001": [index["NOWTEST~1001"][1]] } });
+      const second = await readRealtorList(link, at(49), first);
+      expect(second.picks[0].photos).toEqual([addressOf("NOWTEST~1001", "one")]);
+      expect(second.picks[0].photoCount).toBe(1);
+      expect(second.picks[0].photoLabels).toEqual(["kitchen"]);
+      expect(second.picks[1].photos).toEqual(first.picks[1].photos);
+      expect(logs.text()).not.toContain("keep the photos known");
+      expect(logs.text()).not.toContain("keeps the photos known");
+    });
+
+    it("carries over only for the properties the portal's index has no answer for", async () => {
+      const first = await firstRead();
+      // The index answers for 1001 (with fewer photos) and leaves 1002 out.
+      portal = portalResponder({ pages: [photoRows()], photoSets: { "NOWTEST~1001": [index["NOWTEST~1001"][1]] } });
+      const second = await readRealtorList(link, at(49), first);
+      expect(second.picks[0].photoCount).toBe(1);
+      expect(second.picks[1].photos).toEqual(first.picks[1].photos);
+      expect(second.picks[1].photoCount).toBe(3);
+      expect(logs.text()).toContain("1 property keeps the photos known from the last read");
+    });
+
+    it("has the one photo the list row carries when there is no previous copy", async () => {
+      portal = portalResponder({ pages: [photoRows()], photoSets: index, failPhotoSets: true });
+      for (const previous of [undefined, null]) {
+        const data = await readRealtorList(link, NOW, previous);
+        expect(data.picks.map((pick) => pick.photoCount)).toEqual([1, 1]);
+        expect(data.picks[0].photos).toEqual([addressOf("NOWTEST~1001", "one")]);
+      }
+      expect(logs.text()).not.toContain("known from the last read");
+    });
+
+    it("does not take photos from a previous pick with another id", async () => {
+      const first = await firstRead();
+      portal = portalResponder({ pages: [photoRows()], photoSets: index, failPhotoSets: true });
+      const stranger = { ...first, picks: first.picks.map((pick) => ({ ...pick, id: `${pick.id}-other` })) };
+      const second = await readRealtorList(link, at(49), stranger);
+      expect(second.picks.map((pick) => pick.photoCount)).toEqual([1, 1]);
+    });
+
+    it("keeps every photo of the first read through loadRealtorLists when the photo index fails 49 hours later", async () => {
+      portal = portalResponder({ pages: [photoRows()], photoSets: index });
+      const first = await loadRealtorLists({ demo: false, now: NOW });
+      expect(first?.picks.map((pick) => pick.photoCount)).toEqual([2, 3]);
+
+      portal = portalResponder({ pages: [pricier(175_000)], photoSets: index, failPhotoSets: true });
+      const second = await loadRealtorLists({ demo: false, now: at(49) });
+      expect(second?.totals.fetchedAt).toBe(at(49).toISOString());
+      expect(second?.picks.map((pick) => pick.photos)).toEqual(first?.picks.map((pick) => pick.photos));
+      expect(second?.picks.map((pick) => pick.photoCount)).toEqual([2, 3]);
+      expect(second?.picks[0].price).toBe(175_000);
+
+      const stored = JSON.parse((await backend.get(keys.realtorList(link.key))) as string);
+      expect(stored.data.picks.map((pick: { photos: string[] }) => pick.photos)).toEqual(first?.picks.map((pick) => pick.photos));
+      expect(stored.data.picks.map((pick: { photoCount: number }) => pick.photoCount)).toEqual([2, 3]);
+      expect(logs.text()).toContain("2 properties keep the photos known from the last read");
+    });
+  });
 });
 
 describe("configuredLinks", () => {
@@ -649,6 +927,20 @@ describe("configuredLinks", () => {
     expect(links).toHaveLength(2);
     expect(links[0].key).toBe(link.key);
     expect(links[1].key).not.toBe(link.key);
+  });
+
+  it("returns a list once when two links differ only in what the app does not use", () => {
+    vi.stubEnv("REALTOR_LIST_URLS", `${TEST_LINK} ${TEST_LINK.replace("SMS=0", "SMS=1")}`);
+    expect(configuredLinks()).toEqual([link]);
+  });
+
+  it("keeps the first of two links with the same key, and still every other list", () => {
+    const second = TEST_LINK.replace(TEST_TOKEN, `TESTTOKEN${"c".repeat(48)}`);
+    vi.stubEnv("REALTOR_LIST_URLS", `${TEST_LINK} ${second} ${TEST_LINK.replace("SMS=0", "SMS=1")}`);
+    const links = configuredLinks();
+    expect(links).toHaveLength(2);
+    expect(links[0]).toEqual(link);
+    expect(links[1].token).toBe(`TESTTOKEN${"c".repeat(48)}`);
   });
 
   it("leaves out what is not a usable link", () => {

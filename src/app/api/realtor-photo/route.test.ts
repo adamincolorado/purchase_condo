@@ -209,9 +209,28 @@ describe("GET /api/realtor-photo: a photo that does not exist", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("answers 404 for a list this app does not know, without asking the portal", async () => {
-    await expectNotFound(await get("k1", undefined, ID, "ffffffffffffffff"));
+  it.each(["thumb", "large"] as const)("redirects an address made under another list key when the property is on the configured list (%s)", async (size) => {
+    const response = await get("k1", size, ID, "ffffffffffffffff");
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(size === "thumb" ? small("k1") : full("k1"));
+    expect(response.headers.get("cache-control")).toMatch(/^private, max-age=/);
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+  });
+
+  it.each(["thumb", "large"] as const)("answers 404 for a list this app does not know and a property that is on no list, without asking the portal (%s)", async (size) => {
+    await expectNotFound(await get("k1", size, "NOWTEST~9999", "ffffffffffffffff"));
     expect(calls).toHaveLength(0);
+  });
+
+  it.each(["constructor", "toString"])("answers 404, not 500, for the property id %s (thumb and large)", async (property) => {
+    for (const size of ["thumb", "large"] as const) {
+      await expectNotFound(await getRaw(`?l=${link.key}&p=${property}&m=k1&s=${size}`));
+    }
+    // Remembered photos of the list do not change that.
+    expect((await get("k1", "thumb")).status).toBe(302);
+    for (const size of ["thumb", "large"] as const) {
+      await expectNotFound(await getRaw(`?l=${link.key}&p=${property}&m=k1&s=${size}`));
+    }
   });
 
   it.each(["thumb", "large"] as const)("answers 404 for a photo key the property does not have (%s)", async (size) => {

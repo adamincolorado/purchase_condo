@@ -3,17 +3,21 @@
  * listings, so the feature can be seen and tested without any account.
  *
  * It is written the way a second source would write the same properties
- * ("Drive" for "Dr", the unit in its own field), and goes through the same
- * matching as a real list. Every entry is one of the sample properties, so
- * nothing here needs a listing of its own:
+ * ("Drive" for "Dr", the unit in its own field):
  *
  *   two the default search finds                 -> marked
  *   one above the default budget                 -> shown after all, marked
  *   two sold, one under contract                 -> counted and left out
+ *
+ * Every entry IS one of the sample properties and keeps that listing's id and
+ * source. So wherever a search shows it - found by the search, shown although
+ * over budget, or added because the search did not reach that far - it is the
+ * sample listing: analyzed by the free sample rules and placed in its sample
+ * area. Nothing fictional can reach the paid analysis, or be described as
+ * coming from a real realtor's list.
  */
 import { sampleListings } from "../../sample/listings";
 import type { SourceListing } from "../source";
-import { pickId } from "./parse";
 import type { RealtorListData } from "./types";
 
 export const DEMO_LIST_NAME = "Sample realtor list (demo)";
@@ -44,10 +48,8 @@ export function demoRealtorList(now: Date = new Date()): RealtorListData {
     const sample = bySlug.get(entry.slug);
     if (!sample) continue;
     picks.push({
+      // Id and source stay the sample's own: see the note at the top.
       ...sample,
-      id: pickId(`demo-${entry.slug}`),
-      source: "onehome",
-      sourceId: `demo-${entry.slug}`,
       address: { ...sample.address, line: entry.line, unit: entry.unit },
       realtorPick: { list: DEMO_LIST_NAME, mlsNumber: entry.mlsNumber },
     });

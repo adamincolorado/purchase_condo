@@ -92,8 +92,9 @@ function merge(input: {
   results?: Listing[];
   leftOut?: LeftOutRow<Reason>[];
   picks?: SourceListing[];
+  markOnly?: SourceListing[];
 }) {
-  return mergeRealtorPicks<Reason>({ results: input.results ?? [], leftOut: input.leftOut ?? [], picks: input.picks ?? [], center: CENTER });
+  return mergeRealtorPicks<Reason>({ results: input.results ?? [], leftOut: input.leftOut ?? [], picks: input.picks ?? [], ...(input.markOnly ? { markOnly: input.markOnly } : {}), center: CENTER });
 }
 
 describe("mergeRealtorPicks: a pick the search found too", () => {
@@ -335,6 +336,103 @@ describe("mergeRealtorPicks: a pick only the list has", () => {
   });
 });
 
+describe("mergeRealtorPicks: a left-out row with the pick's own id", () => {
+  it("is the same entry even when the address would not match", () => {
+    const row = bellwetherRow({ id: "sample:x1", source: "sample", address: { ...WEXMOOR, line: "7 Elsewhere Way" }, price: 111_000 });
+    const pick = bellwetherPick({ id: "sample:x1", source: "sample" });
+    const merged = merge({ leftOut: [{ row, reason: "outsideBudget" }], picks: [pick] });
+    expect(merged).toMatchObject({ matched: 0, added: 1, dropped: 0, outOfArea: 0, heldBack: 0, restored: ["outsideBudget"] });
+    expect(merged.results).toHaveLength(1);
+    expect(merged.results[0]).toMatchObject({ id: "sample:x1", price: 111_000, address: { line: "7 Elsewhere Way" } });
+    expect(merged.results[0].realtorPick).toEqual({ list: "List A", mlsNumber: "T5000002" });
+  });
+
+  it("is taken before the address matcher: a row with the id wins over a row with the same address", () => {
+    const sameAddress = bellwetherRow({ id: "realtor:300" });
+    const sameId = bellwetherRow({ id: "sample:x2", source: "sample", address: { ...WEXMOOR, line: "7 Elsewhere Way" }, price: 111_000 });
+    const merged = merge({ leftOut: [{ row: sameAddress, reason: "wrongType" }, { row: sameId, reason: "outsideBudget" }], picks: [bellwetherPick({ id: "sample:x2", source: "sample" })] });
+    expect(merged.results.map((r) => r.id)).toEqual(["sample:x2"]);
+    expect(merged.restored).toEqual(["outsideBudget"]);
+  });
+
+  it("is dropped when it is under contract", () => {
+    const row = bellwetherRow({ id: "sample:x3", source: "sample", status: "pending", address: { ...WEXMOOR, line: "7 Elsewhere Way" } });
+    const merged = merge({ leftOut: [{ row, reason: "outsideBudget" }], picks: [bellwetherPick({ id: "sample:x3", source: "sample" })] });
+    expect(merged).toMatchObject({ added: 0, dropped: 1, heldBack: 0, results: [] });
+  });
+});
+
+describe("mergeRealtorPicks: picks from a copy of the list too old to vouch for them (markOnly)", () => {
+  it("marks a result the search found and counts it as matched, like a normal pick", () => {
+    const result = larkspurResult();
+    const merged = merge({ results: [result], markOnly: [larkspurPick()] });
+    expect(merged).toMatchObject({ matched: 1, added: 0, dropped: 0, outOfArea: 0, heldBack: 0, restored: [] });
+    expect(merged.results).toHaveLength(1);
+    expect(merged.results[0]).toMatchObject({ id: "realtor:100", source: "realtor" });
+    expect(merged.results[0].realtorPick).toEqual({ list: "List A", mlsNumber: "T5000001" });
+  });
+
+  it("shows a for-sale left-out row after all, marked, and says why it had been left out", () => {
+    const merged = merge({ leftOut: [{ row: bellwetherRow(), reason: "outsideBudget" }], markOnly: [bellwetherPick()] });
+    expect(merged).toMatchObject({ matched: 0, added: 1, dropped: 0, outOfArea: 0, heldBack: 0, restored: ["outsideBudget"] });
+    expect(merged.results).toHaveLength(1);
+    expect(merged.results[0]).toMatchObject({ id: "realtor:200", price: 320_000 });
+    expect(merged.results[0].realtorPick).toEqual({ list: "List A", mlsNumber: "T5000002" });
+  });
+
+  it("drops a pick whose left-out row is under contract", () => {
+    const merged = merge({ leftOut: [{ row: bellwetherRow({ status: "pending" }), reason: "outsideBudget" }], markOnly: [bellwetherPick()] });
+    expect(merged).toMatchObject({ matched: 0, added: 0, dropped: 1, outOfArea: 0, heldBack: 0, restored: [] });
+    expect(merged.results).toEqual([]);
+  });
+
+  it("does not add a pick only the list has: it is held back and the results are unchanged", () => {
+    const results = [larkspurResult()];
+    const merged = merge({ results, markOnly: [bellwetherPick()] });
+    expect(merged).toMatchObject({ matched: 0, added: 0, dropped: 0, outOfArea: 0, heldBack: 1, restored: [] });
+    expect(merged.results).toEqual(results);
+    expect(merged.results[0]).not.toHaveProperty("realtorPick");
+  });
+
+  it("counts a pick only the list has beyond 50 miles as out of area, not held back", () => {
+    const merged = merge({ markOnly: [bellwetherPick({ location: north(60) })] });
+    expect(merged).toMatchObject({ added: 0, dropped: 0, outOfArea: 1, heldBack: 0, results: [] });
+  });
+
+  it("drops a pick only the list has when it has no position", () => {
+    const merged = merge({ markOnly: [bellwetherPick({ location: null })] });
+    expect(merged).toMatchObject({ added: 0, dropped: 1, outOfArea: 0, heldBack: 0, results: [] });
+  });
+
+  it("counts every held-back pick", () => {
+    const second = bellwetherPick({ id: "onehome:NOWTEST~1003", sourceId: "NOWTEST~1003", address: { ...WEXMOOR }, price: 150_000, location: north(3) });
+    const merged = merge({ markOnly: [bellwetherPick(), second] });
+    expect(merged.heldBack).toBe(2);
+    expect(merged.results).toEqual([]);
+  });
+
+  it("folds the normal picks first: a property in both is one listing, and is not held back", () => {
+    const merged = merge({ picks: [bellwetherPick()], markOnly: [bellwetherPick()] });
+    expect(merged).toMatchObject({ matched: 1, added: 1, heldBack: 0, dropped: 0, outOfArea: 0 });
+    expect(merged.results.map((r) => r.id)).toEqual(["onehome:NOWTEST~1002"]);
+  });
+
+  it("adds the normal picks and holds back the markOnly ones in the same call", () => {
+    const second = rowOf({ id: "onehome:NOWTEST~1005", source: "onehome", address: WEXMOOR, location: north(3), price: 150_000, realtorPick: { list: "List B", mlsNumber: "T5000005" } });
+    const merged = merge({ results: [larkspurResult()], picks: [bellwetherPick()], markOnly: [larkspurPick(), second] });
+    expect(merged).toMatchObject({ matched: 1, added: 1, heldBack: 1 });
+    expect(merged.results.map((r) => r.id).sort()).toEqual(["onehome:NOWTEST~1002", "realtor:100"]);
+    expect(merged.results.every((r) => r.realtorPick)).toBe(true);
+  });
+
+  it("does not mutate the markOnly list", () => {
+    const markOnly = [bellwetherPick(), larkspurPick()];
+    const before = JSON.stringify(markOnly);
+    merge({ results: [larkspurResult()], markOnly });
+    expect(JSON.stringify(markOnly)).toBe(before);
+  });
+});
+
 describe("mergeRealtorPicks: order and purity", () => {
   it("sorts the results by distance, then by id", () => {
     const a = listingOf({ id: "realtor:b", address: { ...WEXMOOR, line: "1 Wexmoor Ct" }, distanceMiles: 2, location: north(2), price: 100_001 });
@@ -360,7 +458,7 @@ describe("mergeRealtorPicks: order and purity", () => {
   it("returns the results unchanged (as a copy) with no picks at all", () => {
     const results = [larkspurResult()];
     const merged = merge({ results, picks: [] });
-    expect(merged).toEqual({ results, matched: 0, added: 0, dropped: 0, outOfArea: 0, restored: [] });
+    expect(merged).toEqual({ results, matched: 0, added: 0, dropped: 0, outOfArea: 0, heldBack: 0, restored: [] });
     expect(merged.results).not.toBe(results);
   });
 

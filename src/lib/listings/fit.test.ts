@@ -172,6 +172,88 @@ describe("fitSearchResult", () => {
     });
   });
 
+  describe("when the list must be cut and some listings are the realtor's picks", () => {
+    const pick = (n: number) => ({ list: "Test shared list", mlsNumber: `T50000${n}` });
+    /** 30 listings at 1..30 miles, in a scrambled list order; the ones named in `picks` carry a realtorPick. */
+    const many = (picks: number[] = []) =>
+      Array.from({ length: 30 }, (_, i) => {
+        const distance = ((i * 7) % 30) + 1;
+        return item(i + 1, { distanceMiles: distance, description: longText(900), photos: photos(8), photoCount: 8, ...(picks.includes(distance) ? { realtorPick: pick(distance) } : {}) });
+      });
+    const sentence = (total: number, shown: string) => `The search matched ${total} listings, too many to show at once, so ${shown}. Narrow the radius or the price range to see the rest.`;
+
+    function cut(picks: number[], divisor = 3) {
+      const result = resultOf(many(picks));
+      const limit = Math.floor(size(result) / divisor);
+      return { result, limit, fitted: fitSearchResult(result, limit) };
+    }
+    const isPick = (entry: UnsignedSearchListing) => entry.listing.realtorPick !== undefined;
+
+    it("keeps a pick that is the farthest listing, though nearer listings that are not picks are dropped", () => {
+      const { result, fitted } = cut([30]);
+      expect(fitted.listings.length).toBeLessThan(result.listings.length);
+      const kept = fitted.listings.map((l) => l.listing.distanceMiles);
+      expect(kept).toContain(30);
+      // Something nearer than the pick was dropped for the pick.
+      expect(Math.max(...kept.filter((d) => d !== 30))).toBeLessThan(29);
+      expect(fitted.listings.find((l) => l.listing.distanceMiles === 30)?.listing.realtorPick).toEqual(pick(30));
+    });
+
+    it("keeps the picks first, then the closest of the others, in the original order", () => {
+      const picks = [30, 28, 25];
+      const { result, fitted } = cut(picks);
+      const kept = fitted.listings.map((l) => l.listing.distanceMiles);
+      for (const distance of picks) expect(kept).toContain(distance);
+      const others = kept.filter((d) => !picks.includes(d)).sort((a, b) => a - b);
+      expect(others.length).toBeGreaterThan(0);
+      // The others are exactly the closest ones.
+      expect(others).toEqual(Array.from({ length: others.length }, (_, i) => i + 1));
+      const original = result.listings.map((l) => l.listing.id);
+      const ids = fitted.listings.map((l) => l.listing.id);
+      expect(ids).toEqual(original.filter((id) => ids.includes(id)));
+    });
+
+    it("says how many picks and how many others are shown when both are", () => {
+      const { result, fitted } = cut([30, 28, 25]);
+      const picksKept = fitted.listings.filter(isPick).length;
+      const othersKept = fitted.listings.length - picksKept;
+      expect(picksKept).toBe(3);
+      expect(othersKept).toBeGreaterThan(0);
+      expect(fitted.warnings).toEqual([sentence(result.listings.length, `${fitted.listings.length} are shown: the 3 on your realtor's list and the ${othersKept} others closest to the center`)]);
+    });
+
+    it("says only the picks are shown when only picks fit", () => {
+      const all = Array.from({ length: 25 }, (_, i) => i + 1);
+      const { result, fitted } = cut(all);
+      expect(fitted.listings.length).toBeGreaterThan(0);
+      expect(fitted.listings.length).toBeLessThan(25);
+      expect(fitted.listings.every(isPick)).toBe(true);
+      // The closest picks, since they are all picks.
+      expect(fitted.listings.map((l) => l.listing.distanceMiles).sort((a, b) => a - b)).toEqual(Array.from({ length: fitted.listings.length }, (_, i) => i + 1));
+      expect(fitted.warnings).toEqual([sentence(result.listings.length, `only the ${fitted.listings.length} on your realtor's list are shown`)]);
+    });
+
+    it("uses the old sentence, word for word, when no pick is among the kept listings", () => {
+      const { result, fitted } = cut([]);
+      expect(fitted.warnings).toEqual([sentence(result.listings.length, `the ${fitted.listings.length} closest to the center are shown`)]);
+      expect(fitted.warnings[0]).toBe(`The search matched 30 listings, too many to show at once, so the ${fitted.listings.length} closest to the center are shown. Narrow the radius or the price range to see the rest.`);
+    });
+
+    it("still fits maxBytes, with picks and warnings, for several limits", () => {
+      for (const divisor of [2, 3, 5, 8]) {
+        const { limit, fitted } = cut([30, 29, 28], divisor);
+        expect(size(fitted), `divisor=${divisor}`).toBeLessThanOrEqual(limit);
+      }
+    });
+
+    it("keeps the existing warnings in front of the new one", () => {
+      const result = resultOf(many([30]), ["Existing warning."]);
+      const fitted = fitSearchResult(result, Math.floor(size(result) / 3));
+      expect(fitted.warnings).toHaveLength(2);
+      expect(fitted.warnings[0]).toBe("Existing warning.");
+    });
+  });
+
   it("does not mutate its input", () => {
     const result = resultOf(
       Array.from({ length: 12 }, (_, i) => item(i + 1, { description: longText(1500), photos: photos(9), photoCount: 9 })),
