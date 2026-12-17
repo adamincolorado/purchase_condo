@@ -89,8 +89,16 @@ export default function MapView(props: MapViewProps) {
     };
   }, []);
 
-  // Search circle; refit when it changes.
-  const { center, radiusMiles } = props;
+  // Search circle; refit when it changes. A realtor's pick is shown even when it lies outside
+  // the circle, so the map opens wide enough for those as well.
+  const { center, radiusMiles, rows, selectedId } = props;
+  const reach = L.latLng(center.lat, center.lng).toBounds(2 * radiusMiles * METERS_PER_MILE);
+  const beyond = rows
+    .map((row) => row.item.listing.location)
+    .filter((at) => !reach.contains([at.lat, at.lng]))
+    .map((at) => `${at.lat.toFixed(4)},${at.lng.toFixed(4)}`)
+    .sort()
+    .join(";");
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -105,11 +113,15 @@ export default function MapView(props: MapViewProps) {
       interactive: false,
     }).addTo(map);
     circleRef.current = circle;
-    map.fitBounds(circle.getBounds(), { padding: [12, 12] });
-  }, [center.lat, center.lng, radiusMiles]);
+    const bounds = circle.getBounds();
+    for (const point of beyond ? beyond.split(";") : []) {
+      const [lat, lng] = point.split(",").map(Number);
+      bounds.extend([lat, lng]);
+    }
+    map.fitBounds(bounds, { padding: [12, 12] });
+  }, [center.lat, center.lng, radiusMiles, beyond]);
 
   // Markers, by diff.
-  const { rows, selectedId } = props;
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -140,7 +152,15 @@ export default function MapView(props: MapViewProps) {
           button.textContent = "Open details";
           button.className = "btn btn-secondary btn-sm";
           button.addEventListener("click", () => latest.current.onOpen(id));
-          root.append(title, meta, button);
+          if (l.realtorPick) {
+            const pick = document.createElement("div");
+            pick.style.cssText = "margin:0 0 6px;font-size:12px;font-weight:600";
+            pick.textContent = "Realtor pick";
+            pick.dataset.testid = "map-realtor-pick";
+            root.append(title, meta, pick, button);
+          } else {
+            root.append(title, meta, button);
+          }
           return root;
         });
         markers.set(id, marker);

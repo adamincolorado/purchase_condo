@@ -8,9 +8,10 @@ import { ROAD_CLASSES, type AnalysisResult, type Listing, type ListingEvent, typ
 import type { ResultRow } from "../lib/ui/derive";
 import { displayListing, isEarlierAnalysis } from "../lib/ui/display-listing";
 import { addressLine, bedsBaths, costUsd, dateShort, dateTime, EM_DASH, feet, multiple, num, plural, titleCase, usd } from "../lib/ui/format";
+import { realtorPickFacts } from "../lib/ui/realtor-list";
 import { GRADE_TONE, PROPERTY_TYPE_LABELS, RATING_LABELS, ROAD_CLASS_LABELS } from "../lib/ui/theme";
 import { AlertIcon, CloseIcon, ExternalIcon, RetryIcon, Spinner } from "./icons";
-import { Countdown, ListingPhoto, Meter, Notice, StageChip, Tag } from "./ui";
+import { Countdown, ListingPhoto, Meter, Notice, RealtorPickTag, StageChip, Tag } from "./ui";
 
 export function PropertyDetail({
   row,
@@ -92,6 +93,7 @@ function DetailBody({
             <span className="num text-2xl font-semibold">{usd(listing.price)}</span>
             {row.pricePerSqft && <span className="num text-xs text-muted">{usd(Math.round(row.pricePerSqft))}/sq ft</span>}
             {listing.priceReduction ? <Tag tone="accent">Price cut {usd(listing.priceReduction)}</Tag> : null}
+            {listing.realtorPick && <RealtorPickTag pick={listing.realtorPick} />}
           </p>
         </div>
         <button type="button" className="btn btn-secondary shrink-0" onClick={onClose} aria-label="Close property details">
@@ -192,7 +194,12 @@ function AnalysisState({ row, aiBlocked, actions }: { row: ResultRow; aiBlocked:
   }
   if (row.analysis) return null;
   const outcome = row.outcome;
-  if (outcome.excluded) return <Notice title="Removed by your filters">This property is not analyzed because it was removed. Facts and distances are shown below.</Notice>;
+  if (outcome.excluded)
+    return (
+      <Notice title="Removed by your filters">
+        {row.item.listing.realtorPick ? "Your realtor suggested this property, but it was removed. " : ""}This property is not analyzed because it was removed. Facts and distances are shown below.
+      </Notice>
+    );
   switch (row.status) {
     case "queued":
       return <Notice title="Queued for analysis">It will start as soon as a slot is free.</Notice>;
@@ -713,6 +720,19 @@ function Facts({ row }: { row: ResultRow }) {
         ) : null
       }
     >
+      {l.realtorPick && (
+        <div className="mb-3 border border-accent/40 bg-accent-soft px-3 py-2 text-sm text-accent-strong" data-testid="realtor-pick-facts">
+          <p className="font-semibold">
+            Realtor pick
+            {realtorPickFacts(l.realtorPick) && <span className="font-normal">: {realtorPickFacts(l.realtorPick)}</span>}
+          </p>
+          {l.source === "onehome" && (
+            <p className="mt-0.5 text-ink-soft">
+              This property comes from the list your realtor shared. The listings search did not find it, so some details, and a link to the original listing, may be missing.
+            </p>
+          )}
+        </div>
+      )}
       {notices.length > 0 && (
         <p className="mb-3 flex flex-wrap gap-1.5" data-testid="listing-notices">
           {notices.map((n) => (

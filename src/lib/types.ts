@@ -16,8 +16,15 @@ export interface LatLng {
   lng: number;
 }
 
-/** Where listings come from. `sample` is the bundled demo data set. */
+/** Which listings search is in use. `sample` is the bundled demo data set. */
 export type ProviderId = "realtor" | "sample";
+
+/**
+ * Where one listing came from: the search provider, or (`onehome`) the list a
+ * realtor shared through the OneHome client portal, for a property the search
+ * provider does not have.
+ */
+export type ListingSourceId = ProviderId | "onehome";
 
 export type PropertyType =
   | "condo"
@@ -79,10 +86,18 @@ export interface ValueEstimate {
   providers: number;
 }
 
+/** Marks a property the buyer's realtor put on the list they shared. */
+export interface RealtorPick {
+  /** The realtor's name for the list, when the portal gives one. */
+  list: string | null;
+  /** MLS number of the realtor's listing, for talking to the realtor about it. */
+  mlsNumber: string | null;
+}
+
 export interface Listing {
   /** `${source}:${sourceId}` - stable across searches. */
   id: string;
-  source: ProviderId;
+  source: ListingSourceId;
   sourceId: string;
   /** Public listing page, when the source provides one. */
   url: string | null;
@@ -152,6 +167,19 @@ export interface Listing {
    * photos an analysis looks at when the listing has more than it can take.
    */
   photoLabels?: (string | null)[];
+  /**
+   * Where the server downloads each photo from when that is not the address
+   * in `photos`: same order, same length. Only on the copy of a listing that
+   * is handed to an analysis, for sources whose download links are short-lived
+   * (the realtor's portal). Never sent to the browser and never stored.
+   */
+  photoSources?: string[];
+  /**
+   * Set when the property is on the realtor's shared list and still for sale
+   * there. Decided by each search from the list as it is then, so it is read
+   * from the search's copy of a listing, never from a stored analysis.
+   */
+  realtorPick?: RealtorPick;
 }
 
 // ---------------------------------------------------------------------------

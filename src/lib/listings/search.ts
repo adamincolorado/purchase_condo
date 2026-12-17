@@ -13,6 +13,8 @@ import type { SearchResponse } from "../api/contracts";
 import { stableStringify } from "../util/stable";
 import { haversineMiles, roundMiles, type SearchCenter } from "./geo";
 import { createMarketContextBuilder, listingFingerprint } from "./market";
+import { summarizeRealtorLists, type RealtorLists } from "./realtor-list";
+import { mergeRealtorPicks, type LeftOutRow } from "./realtor-list/merge";
 import type { PriceBand, SoldComp, SourceBatch, SourceListing } from "./source";
 
 /** The comp pool is fetched over this multiple of the budget band. */
@@ -75,6 +77,8 @@ export interface Partitioned {
   results: Listing[];
   pool: Listing[];
   skipped: SkipCounts;
+  /** Every row behind `skipped`, with the rule that left it out. */
+  leftOut: LeftOutRow<keyof SkipCounts>[];
 }
 
 /**
@@ -88,51 +92,56 @@ export function partitionListings(
   center: SearchCenter,
 ): Partitioned {
   const skipped = emptySkipCounts();
+  const leftOut: Partitioned["leftOut"] = [];
   const results: Listing[] = [];
   const pool: Listing[] = [];
   const types = new Set(params.propertyTypes);
   const band = poolBandFor(params);
+  const skip = (row: SourceListing, reason: keyof SkipCounts) => {
+    skipped[reason] += 1;
+    leftOut.push({ row, reason });
+  };
 
   for (const row of dedupeById(rows)) {
     if (!row.location) {
-      skipped.noCoordinates += 1;
+      skip(row, "noCoordinates");
       continue;
     }
     const miles = haversineMiles(center, row.location);
     if (miles > params.radiusMiles) {
-      skipped.outsideRadius += 1;
+      skip(row, "outsideRadius");
       continue;
     }
     if (!types.has(row.propertyType)) {
-      skipped.wrongType += 1;
+      skip(row, "wrongType");
       continue;
     }
     // Sold / off-market / unknown statuses are not buyable and not current
     // asking prices, so they are neither results nor pool. They are counted
     // with the under-contract rows: either way the unit is not available.
     if (!LISTABLE.has(row.status) && !UNDER_CONTRACT.has(row.status)) {
-      skipped.underContract += 1;
+      skip(row, "underContract");
       continue;
     }
     const listing: Listing = { ...row, location: row.location, distanceMiles: roundMiles(miles) };
     if (!inBand(listing.price, band)) {
-      skipped.outsideBudget += 1;
+      skip(row, "outsideBudget");
       continue;
     }
     pool.push(listing);
     if (listing.price < params.minPrice || listing.price > params.maxPrice) {
-      skipped.outsideBudget += 1;
+      skip(row, "outsideBudget");
       continue;
     }
     if (UNDER_CONTRACT.has(listing.status)) {
-      skipped.underContract += 1;
+      skip(row, "underContract");
       continue;
     }
     results.push(listing);
   }
 
   results.sort((a, b) => a.distanceMiles - b.distanceMiles || a.id.localeCompare(b.id));
-  return { results, pool, skipped };
+  return { results, pool, skipped, leftOut };
 }
 
 /** Sold comps are held to the same radius, type and price band as the pool. */
@@ -149,18 +158,37 @@ export function filterSoldComps(sold: readonly SoldComp[], params: SearchParams,
   });
 }
 
-/** Build the (unsigned, uncached) search result from one source batch. */
+/**
+ * Build the (unsigned, uncached) search result from one source batch.
+ *
+ * With a realtor's list, its for-sale properties are folded in after the
+ * search's own rules have run: the ones the search found are marked, the
+ * others are shown whatever the radius, budget or type, because the realtor
+ * chose them knowingly. They get the same market context as every listing.
+ */
 export function assembleSearchResult(input: {
   params: SearchParams;
   center: SearchCenter;
   provider: ProviderInfo;
   batch: SourceBatch;
   fetchedAt: string;
+  realtorLists?: RealtorLists | null;
 }): ListingSearchResult {
-  const { params, center, provider, batch, fetchedAt } = input;
-  const { results, pool, skipped } = partitionListings(batch.listings, params, center);
+  const { params, center, provider, batch, fetchedAt, realtorLists } = input;
+  const partitioned = partitionListings(batch.listings, params, center);
+  const { pool, skipped } = partitioned;
   const sold = filterSoldComps(batch.soldComps, params, center);
   const contextFor = createMarketContextBuilder(pool, sold);
+
+  let results = partitioned.results;
+  let realtorList: ListingSearchResult["realtorList"];
+  if (realtorLists) {
+    const merged = mergeRealtorPicks({ results, leftOut: partitioned.leftOut, picks: realtorLists.picks, center });
+    results = merged.results;
+    // A row shown after all is no longer one the search left out.
+    for (const reason of merged.restored) skipped[reason] -= 1;
+    realtorList = summarizeRealtorLists(realtorLists.totals, merged);
+  }
 
   const listings: UnsignedSearchListing[] = results.map((listing) => ({
     listing,
@@ -178,5 +206,6 @@ export function assembleSearchResult(input: {
     warnings: [...new Set(batch.warnings)],
     cached: false,
     fetchedAt,
+    ...(realtorList ? { realtorList } : {}),
   };
 }

@@ -48,6 +48,17 @@ const status = route("status", async () => {
       "This deployment has no APP_PASSWORD: anyone who finds the URL can run searches and analyses on your API keys. Set APP_PASSWORD to require a sign-in.",
     );
   }
+  if (config.realtorListRejected > 0) {
+    const n = config.realtorListRejected;
+    warnings.push(
+      `REALTOR_LIST_URLS has ${n} ${n === 1 ? "entry that is" : "entries that are"} not a OneHome list link (https://portal.onehome.com/... with its token), so ${n === 1 ? "it is" : "they are"} ignored. Paste the whole link from your realtor's email.`,
+    );
+  }
+  if (config.realtorListUrls.length > 0 && provider.isDemo) {
+    warnings.push(
+      "REALTOR_LIST_URLS is set, but the app is in demo mode, which only shows sample data. Your realtor's list is read once a real listings source is configured (RAPIDAPI_KEY).",
+    );
+  }
   const coverage = getGeoCoverage();
   if (!coverage.bundled && !coverage.overpassEnabled) {
     warnings.push("No map data source is available, so highway and rail distances cannot be checked.");

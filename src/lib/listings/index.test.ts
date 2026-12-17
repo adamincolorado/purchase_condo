@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/server";
+import type { ListingSearchResult } from "../modules";
 import { DEFAULT_SEARCH } from "../defaults";
 import { isSampleListingId, sampleAreaForListing, sampleListings } from "../sample/listings";
 import { SAMPLE_AREAS } from "../sample/areas";
@@ -46,18 +47,31 @@ describe("provider selection", () => {
   });
 });
 
+/** The three properties on the demo realtor's list that are for sale. */
+const DEMO_PICK_IDS = ["sample:bellwether-pointe-301", "sample:glenhaven-pointe-402", "sample:larkspur-commons-2b"];
+/** The only one of them the default search does not find by itself: it is above the budget. */
+const ABOVE_BUDGET_PICK = "sample:glenhaven-pointe-402";
+
+/** The results without the named listings: what the search's own rules produced when those were only added for the realtor. */
+function without(result: ListingSearchResult, ids: readonly string[]): ListingSearchResult["listings"] {
+  return result.listings.filter((item) => !ids.includes(item.listing.id));
+}
+
 describe("searchListings with the sample provider", () => {
   it("returns the default demo search with every skip counter exercised", async () => {
     const result = await searchListings(DEFAULT_SEARCH);
     expect(result.provider).toMatchObject({ id: "sample", isDemo: true });
     expect(result.center).toMatchObject({ lat: 41.7079, lng: -81.199, label: "Painesville, OH 44077" });
-    expect(result.listings).toHaveLength(19);
+    // 19 by the search's own rules, plus the one property the demo realtor's list adds from above the budget.
+    expect(result.listings).toHaveLength(20);
+    expect(without(result, [ABOVE_BUDGET_PICK])).toHaveLength(19);
     expect(result.poolSize).toBe(23);
     expect(result.skipped).toEqual({
       noCoordinates: 1,
       outsideRadius: 2,
       wrongType: 3,
-      outsideBudget: 3,
+      // Three are outside the budget; the one the realtor picked is shown after all, so it is not counted as left out.
+      outsideBudget: 2,
       underContract: 1,
     });
     expect(result.warnings).toEqual([]);
@@ -65,26 +79,76 @@ describe("searchListings with the sample provider", () => {
     expect([...distances].sort((a, b) => a - b)).toEqual(distances);
     for (const item of result.listings) {
       expect(item.listing.distanceMiles).toBeLessThanOrEqual(10);
-      expect(item.listing.price).toBeGreaterThanOrEqual(150_000);
-      expect(item.listing.price).toBeLessThanOrEqual(250_000);
       expect(["condo", "apartment", "coop"]).toContain(item.listing.propertyType);
       expect(item.market.comps.length).toBeGreaterThan(0);
       expect(item.market.comps.map((c) => c.id)).not.toContain(item.listing.id);
     }
+    for (const item of without(result, [ABOVE_BUDGET_PICK])) {
+      expect(item.listing.price).toBeGreaterThanOrEqual(150_000);
+      expect(item.listing.price).toBeLessThanOrEqual(250_000);
+    }
     expect(result.listings.some((l) => l.market.comps.some((c) => c.status === "sold"))).toBe(true);
+  });
+
+  it("marks the demo realtor's picks: two the search found, one from above the budget, none listed twice", async () => {
+    const result = await searchListings(DEFAULT_SEARCH);
+    const picks = result.listings.filter((item) => item.listing.realtorPick);
+    expect(picks.map((item) => item.listing.id).sort()).toEqual(DEMO_PICK_IDS);
+    // Every pick is the sample source's own listing, so the demo's free analysis still applies to it.
+    expect(picks.every((item) => item.listing.source === "sample")).toBe(true);
+    expect(picks.find((item) => item.listing.id === ABOVE_BUDGET_PICK)?.listing.price).toBe(274_900);
+    expect(picks[0].listing.realtorPick).toEqual({ list: "Sample realtor list (demo)", mlsNumber: expect.stringMatching(/^DEMO-/) });
+    const ids = result.listings.map((item) => item.listing.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(result.realtorList).toEqual({
+      fetchedAt: expect.any(String),
+      total: 6,
+      forSale: 3,
+      sold: 2,
+      offMarket: 1,
+      matched: 2,
+      added: 1,
+      dropped: 0,
+      outOfArea: 0,
+      problem: null,
+    });
+  });
+
+  it("does not change a listing's fingerprint by marking it", async () => {
+    const { listingFingerprint } = await import("./market");
+    const result = await searchListings(DEFAULT_SEARCH);
+    const marked = result.listings.find((item) => item.listing.id === "sample:larkspur-commons-2b");
+    expect(marked?.listing.realtorPick).toBeDefined();
+    const { realtorPick: _flag, ...unmarked } = marked!.listing;
+    void _flag;
+    expect(marked!.fingerprint).toBe(listingFingerprint(unmarked));
   });
 
   it("honors radius, budget and type through the shared path", async () => {
     const wide = await searchListings({ ...DEFAULT_SEARCH, radiusMiles: 15 });
     expect(wide.skipped.outsideRadius).toBe(0);
-    expect(wide.listings).toHaveLength(21);
+    expect(without(wide, [ABOVE_BUDGET_PICK])).toHaveLength(21);
 
     const townhouses = await searchListings({ ...DEFAULT_SEARCH, propertyTypes: ["townhouse"] });
-    expect(townhouses.listings.map((l) => l.listing.propertyType)).toEqual(["townhouse", "townhouse"]);
+    expect(without(townhouses, DEMO_PICK_IDS).map((l) => l.listing.propertyType)).toEqual(["townhouse", "townhouse"]);
 
     const cheap = await searchListings({ ...DEFAULT_SEARCH, minPrice: 100_000, maxPrice: 160_000 });
-    expect(cheap.listings.every((l) => l.listing.price <= 160_000)).toBe(true);
+    expect(without(cheap, DEMO_PICK_IDS).every((l) => l.listing.price <= 160_000)).toBe(true);
     expect(cheap.listings.map((l) => l.listing.id)).toContain("sample:brindlewood-ct-3");
+  });
+
+  it("shows the realtor's picks whatever the search's type or budget, and does not count them as left out", async () => {
+    const condos = await searchListings(DEFAULT_SEARCH);
+    // None of the three picks is a townhouse: all three are shown anyway, marked.
+    const townhouses = await searchListings({ ...DEFAULT_SEARCH, propertyTypes: ["townhouse"] });
+    const picks = townhouses.listings.filter((l) => l.listing.realtorPick);
+    expect(picks.map((l) => l.listing.id).sort()).toEqual(DEMO_PICK_IDS);
+    expect(picks.map((l) => l.listing.propertyType)).toEqual(["condo", "condo", "condo"]);
+    expect(townhouses.realtorList).toMatchObject({ forSale: 3, matched: 0, added: 3, dropped: 0, outOfArea: 0 });
+    // The sample source hands both searches the same rows, and each row is either shown or counted once.
+    const rows = (r: ListingSearchResult) => r.listings.length + Object.values(r.skipped).reduce((a, b) => a + b, 0);
+    expect(rows(townhouses)).toBe(rows(condos));
+    expect(rows(condos)).toBe(sampleListings().length);
   });
 
   it("returns nothing plus a warning far from the demo area", async () => {
@@ -93,6 +157,8 @@ describe("searchListings with the sample provider", () => {
     expect(result.poolSize).toBe(0);
     expect(result.warnings).toEqual([SAMPLE_COVERAGE_WARNING]);
     expect(result.center.label).toBe("Beverly Hills, CA 90210");
+    // The demo realtor's picks are in Ohio: a search around another place does not pull them in.
+    expect(result.realtorList).toMatchObject({ forSale: 3, matched: 0, added: 0, outOfArea: 3 });
   });
 
   it("rejects an unknown ZIP as a bad request", async () => {
@@ -119,6 +185,14 @@ describe("searchListings with the sample provider", () => {
     const { listings } = await searchListings(DEFAULT_SEARCH);
     const listing = listings[0].listing;
     expect(await loadListingDetails(listing)).toBe(listing);
+  });
+
+  it("loadListingDetails never passes on download links that came with a listing, whatever its source", async () => {
+    const { listings } = await searchListings(DEFAULT_SEARCH);
+    const listing = listings[0].listing;
+    const loaded = await loadListingDetails({ ...listing, photoSources: listing.photos.map(() => "https://elsewhere.example.test/a.jpg") });
+    expect(loaded).not.toHaveProperty("photoSources");
+    expect(loaded).toEqual(listing);
   });
 });
 

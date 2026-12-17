@@ -72,6 +72,15 @@ export interface ServerConfig {
    * for the same research and analyses again.
    */
   allowUnsavedResults: boolean;
+  /**
+   * Links to the list(s) a realtor shared through the OneHome client portal.
+   * Each link carries a personal access token: never log, echo or return one.
+   */
+  realtorListUrls: string[];
+  /** How many entries of REALTOR_LIST_URLS are not usable OneHome links (a count only, never the text). */
+  realtorListRejected: number;
+  /** A saved copy of the realtor's list older than this is read again from the portal. */
+  realtorListRefreshHours: number;
 }
 
 const DEFAULT_OVERPASS_URLS = [
@@ -94,6 +103,33 @@ function rapidApiHost(): { host: string; rejected?: string } {
   const host = raw.toLowerCase().replace(/^https?:\/\//, "").replace(/[/?#].*$/, "");
   if (/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.p\.rapidapi\.com$/.test(host)) return { host };
   return { host: DEFAULT_RAPIDAPI_HOST, rejected: raw };
+}
+
+/** The client portal that realtors' shared lists come from. */
+export const ONEHOME_PORTAL_HOST = "portal.onehome.com";
+
+/**
+ * REALTOR_LIST_URLS: one or more portal links, separated by spaces, commas or
+ * line breaks (a link itself contains none of those). Only https links to the
+ * portal that carry a token are accepted, because the token is sent on to the
+ * portal's service: a mistyped entry must not send anything anywhere else.
+ */
+function realtorListLinks(): { urls: string[]; rejected: number } {
+  const entries = (env("REALTOR_LIST_URLS") ?? "").split(/[\s,]+/).filter((entry) => entry !== "");
+  const urls: string[] = [];
+  let rejected = 0;
+  for (const entry of entries) {
+    let usable = false;
+    try {
+      const url = new URL(entry);
+      usable = url.protocol === "https:" && url.hostname.toLowerCase() === ONEHOME_PORTAL_HOST && !!url.searchParams.get("token");
+    } catch {
+      // Counted below.
+    }
+    if (!usable) rejected += 1;
+    else if (!urls.includes(entry)) urls.push(entry);
+  }
+  return { urls, rejected };
 }
 
 /**
@@ -193,6 +229,7 @@ export function getConfig(): ServerConfig {
   const listingsHost = rapidApiHost();
   const redis = redisSettings();
   const geoSource = env("GEO_SOURCE");
+  const realtorList = realtorListLinks();
   const overpass = (env("OVERPASS_URLS") ?? "")
     .split(",")
     .map((u) => u.trim())
@@ -228,6 +265,9 @@ export function getConfig(): ServerConfig {
     // Written out in full: the build replaces exactly this expression with the time it ran (see next.config.ts).
     builtAt: process.env.BUILD_TIME?.trim() || undefined,
     allowUnsavedResults: env("ALLOW_UNSAVED_RESULTS") === "1",
+    realtorListUrls: realtorList.urls,
+    realtorListRejected: realtorList.rejected,
+    realtorListRefreshHours: intEnv("REALTOR_LIST_REFRESH_HOURS", 48, 1, 336),
   };
 }
 

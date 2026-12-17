@@ -8,6 +8,8 @@
  * always the URL exactly as the source gave it.
  */
 
+import { isPickPhotoAddress, sizedPickPhotoAddress } from "./realtor-list/photo-address";
+
 export type PhotoSize = "thumb" | "large";
 
 /**
@@ -42,6 +44,8 @@ function isRdcpixHost(hostname: string): boolean {
  *   - `large`: gallery / AI-analysis sized (roughly 1000-1300 px on the long edge)
  */
 export function photoUrlCandidates(url: string, size: PhotoSize): string[] {
+  // A photo from the realtor's list is served by this app, which takes the size as a parameter.
+  if (isPickPhotoAddress(url)) return [sizedPickPhotoAddress(url, size)];
   let parsed: URL;
   try {
     // No base URL on purpose: relative URLs (bundled demo photos) throw here

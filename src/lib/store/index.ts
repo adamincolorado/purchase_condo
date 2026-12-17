@@ -189,8 +189,14 @@ export const keys = {
   safety: (areaKey: string) => `safety:v1:${areaKey}`,
   geo: (lat: number, lng: number) => `geo:v1:${coordKey(lat, lng)}`,
   area: (lat: number, lng: number) => `area:v1:${coordKey(lat, lng)}`,
-  search: (provider: string, paramsHash: string) => `search:v1:${provider}:${paramsHash}`,
+  /** `variant` separates results that differ by something other than the search itself (the realtor's list). */
+  search: (provider: string, paramsHash: string, variant?: string) =>
+    `search:v1:${provider}:${paramsHash}${variant ? `:${variant}` : ""}`,
   listingDetails: (listingId: string) => `details:v1:${listingId}`,
+  /** One realtor's shared list, under a hash of its link (the link itself is a credential and is never a key). */
+  realtorList: (linkKey: string) => `realtor-list:v1:${linkKey}`,
+  /** Short-lived photo links for that list: `scope` is "all" (small photos of every property) or one property's id. */
+  realtorPhotos: (linkKey: string, scope: string) => `realtor-photos:v1:${linkKey}:${scope}`,
   /** Held while one request does paid work for `what` (e.g. "analysis:<listing id>"). */
   lock: (what: string) => `lock:v1:${what}`,
   /** How the last holder of that lock failed, for the requests that were waiting on it. */

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { FIXTURE_SAFETY, FIXTURE_SEARCH, FIXTURE_STATUS_DEMO, FIXTURE_STATUS_LIVE, fixtureAnalysisFor } from "../../src/fixtures";
+import type { RealtorListSummary } from "../../src/lib/api/contracts";
 import type { AppStatus, SafetyAssessment } from "../../src/lib/types";
 import { mockApi, type MockOptions } from "./mock-api";
 
@@ -541,4 +542,133 @@ test("the decision control stays visible in the areas table", async ({ page }: {
   const group = page.getByRole("radiogroup", { name: /Safety decision for Maple Ridge/ });
   await group.scrollIntoViewIfNeeded();
   await expect(group).toBeInViewport({ ratio: 1 });
+});
+
+// ---- the realtor's list -------------------------------------------------------
+
+test("a property on the realtor's list carries the Realtor pick tag, and others do not", async ({ page }: { page: Page }) => {
+  await run(page);
+  await settle(page);
+  const pick = page.locator('[data-listing="sample:fx-3"]');
+  const tag = pick.getByTestId("realtor-pick-tag");
+  await expect(tag).toHaveText("Realtor pick");
+  await expect(tag).toHaveAttribute("title", "On the list your realtor shared: Lakeshore condos");
+  // It is the first tag in the row.
+  await expect(pick.getByTestId("realtor-pick-tag").locator("xpath=following-sibling::span").first()).toContainText("Condo");
+  await expect(page.locator('[data-listing="sample:fx-8"]').getByTestId("realtor-pick-tag")).toHaveCount(0);
+  // Picks are analyzed first, so the one that passes every check has its analysis.
+  await expect(pick.getByTestId("card-deal")).toBeVisible();
+});
+
+test("a listing waiting on checks keeps its Realtor pick tag", async ({ page }: { page: Page }) => {
+  await run(page);
+  await settle(page);
+  const row = page.getByTestId("waiting-row");
+  await expect(row).toContainText("45 Granite Rd");
+  await expect(row.getByTestId("realtor-pick-tag")).toHaveText("Realtor pick");
+});
+
+test("a realtor pick removed by a filter says so and why", async ({ page }: { page: Page }) => {
+  await run(page);
+  await settle(page);
+  const list = page.getByTestId("removed-list");
+  await list.locator("summary").click();
+  const row = list.getByTestId("removed-row").filter({ hasText: "14 Foundry St" });
+  await expect(row.getByTestId("realtor-pick-tag")).toBeVisible();
+  await expect(row).toContainText("Your realtor suggested this property. It was removed:");
+  await expect(row).toContainText("below your minimum");
+  await expect(list.getByTestId("removed-row").filter({ hasText: "88 Shoreline Ct" }).getByTestId("realtor-pick-tag")).toHaveCount(0);
+
+  // Opened from the removed list, the detail panel still says it.
+  await row.getByRole("button", { name: /14 Foundry St/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByTestId("realtor-pick-facts")).toContainText("MLS # 5123478");
+  await expect(dialog).toContainText("Your realtor suggested this property, but it was removed.");
+});
+
+test("the detail panel names the list and the MLS number", async ({ page }: { page: Page }) => {
+  await run(page);
+  await settle(page);
+  await page.locator('[data-listing="sample:fx-3"]').getByRole("button", { name: /1450 Maple Ridge Blvd #208/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByTestId("realtor-pick-tag").first()).toBeVisible();
+  await expect(dialog.getByTestId("realtor-pick-facts")).toContainText("Lakeshore condos, MLS # 5123456");
+  // Found by the search too: nothing about a missing original listing.
+  await expect(dialog.getByTestId("realtor-pick-facts")).not.toContainText("did not find it");
+});
+
+test("a property only the realtor's list has says so, and opens without a link to the original", async ({ page }: { page: Page }) => {
+  const listings = FIXTURE_SEARCH.listings.map((item) =>
+    item.listing.id === "sample:fx-4"
+      ? { ...item, listing: { ...item.listing, source: "onehome" as const, url: null, realtorPick: { list: "Lakeshore condos", mlsNumber: "5123499" } } }
+      : item,
+  );
+  await run(page, { listings });
+  await settle(page);
+  await page.locator('[data-listing="sample:fx-4"]').getByRole("button", { name: /1450 Maple Ridge Blvd #114/ }).click();
+  const dialog = page.getByRole("dialog");
+  const facts = dialog.getByTestId("realtor-pick-facts");
+  await expect(facts).toContainText("MLS # 5123499");
+  await expect(facts).toContainText("comes from the list your realtor shared");
+  await expect(facts).toContainText("did not find it");
+  await expect(dialog.getByRole("link", { name: /View original listing/ })).toHaveCount(0);
+});
+
+test("the realtor picks toggle narrows the ranked list and renumbers it", async ({ page }: { page: Page }) => {
+  await run(page);
+  await settle(page);
+  const toggle = page.getByRole("checkbox", { name: "Realtor picks only (1)" });
+  await expect(toggle).toBeVisible();
+  await expect(page.getByTestId("realtor-only-toggle")).toBeVisible();
+  await expect(cards(page)).toHaveCount(8);
+
+  await toggle.check();
+  await expect(cards(page)).toHaveCount(1);
+  await expect(cards(page).first()).toContainText("1450 Maple Ridge Blvd");
+  await expect(cards(page).first()).toContainText("#1");
+  // The count of picks stays the same while the list is narrowed.
+  await expect(page.getByRole("checkbox", { name: "Realtor picks only (1)" })).toBeChecked();
+
+  await toggle.uncheck();
+  await expect(cards(page)).toHaveCount(8);
+});
+
+test("the toggle is not offered when no listing is a realtor pick", async ({ page }: { page: Page }) => {
+  const plain = FIXTURE_SEARCH.listings.map((item) => ({ ...item, listing: { ...item.listing, realtorPick: undefined } }));
+  await run(page, { listings: plain });
+  await settle(page);
+  await expect(cards(page).first()).toBeVisible();
+  await expect(page.getByTestId("realtor-only-toggle")).toHaveCount(0);
+});
+
+test("a short note says what became of the realtor's list", async ({ page }: { page: Page }) => {
+  await run(page);
+  await settle(page);
+  const note = page.getByTestId("realtor-list-note");
+  await expect(note).toContainText(
+    "Realtor's list: 8 properties. 3 are for sale: 3 were also found by the search and are marked. Left out: 4 sold, 1 under contract or off the market. Read Dec 15, 2026.",
+  );
+});
+
+test("a problem with the realtor's list is shown as a warning next to the older data in use", async ({ page }: { page: Page }) => {
+  const list = { ...(FIXTURE_SEARCH.realtorList as RealtorListSummary), problem: "The realtor's portal could not be reached. Showing the copy read earlier." };
+  await run(page, { realtorList: list });
+  await settle(page);
+  await expect(page.getByTestId("realtor-list-problem")).toContainText("could not be reached");
+  await expect(page.getByTestId("realtor-list-summary")).toContainText("8 properties");
+});
+
+test("a list that could never be read shows only the problem", async ({ page }: { page: Page }) => {
+  const list: RealtorListSummary = { fetchedAt: null, total: 0, forSale: 0, sold: 0, offMarket: 0, matched: 0, added: 0, dropped: 0, outOfArea: 0, problem: "The realtor's portal could not be reached." };
+  await run(page, { realtorList: list });
+  await settle(page);
+  await expect(page.getByTestId("realtor-list-problem")).toBeVisible();
+  await expect(page.getByTestId("realtor-list-summary")).toHaveCount(0);
+});
+
+test("no note appears when no realtor's list is set up", async ({ page }: { page: Page }) => {
+  await run(page, { realtorList: null });
+  await settle(page);
+  await expect(cards(page).first()).toBeVisible();
+  await expect(page.getByTestId("realtor-list-note")).toHaveCount(0);
 });

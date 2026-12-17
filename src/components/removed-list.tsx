@@ -5,7 +5,7 @@ import type { ResultRow } from "../lib/ui/derive";
 import { addressLine, usd } from "../lib/ui/format";
 import { STAGE_META, type ReasonStage } from "../lib/ui/theme";
 import { ChevronIcon } from "./icons";
-import { ListingPhoto, StageChip } from "./ui";
+import { ListingPhoto, RealtorPickTag, StageChip } from "./ui";
 
 const ORDER: ReasonStage[] = ["safety", "highway", "rail"];
 
@@ -54,6 +54,11 @@ export function RemovedList({ rows, onOpen }: { rows: ResultRow[]; onOpen: (id: 
                             {l.address.city}, {l.address.state}
                           </span>
                         </p>
+                        {l.realtorPick && (
+                          <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-ink-soft">
+                            <RealtorPickTag pick={l.realtorPick} /> Your realtor suggested this property. It was removed:
+                          </p>
+                        )}
                         <ul className="mt-1 space-y-1">
                           {row.outcome.reasons.map((reason, i) => (
                             <li key={i} className="flex items-start gap-2 text-[13px]">

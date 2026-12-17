@@ -116,6 +116,30 @@ export const searchRequestSchema = z.object({
 });
 export type SearchRequest = z.infer<typeof searchRequestSchema>;
 
+/** What became of the realtor's shared list in one search. */
+export interface RealtorListSummary {
+  /** When the list was last read from the realtor's portal; null when it never could be. */
+  fetchedAt: string | null;
+  /** Properties on the list in total. */
+  total: number;
+  /** Of those, still for sale according to the list. */
+  forSale: number;
+  /** Left out: the list shows them as sold. */
+  sold: number;
+  /** Left out: under contract, withdrawn or otherwise off the market. */
+  offMarket: number;
+  /** For-sale ones the search had found too: flagged there, not listed twice. */
+  matched: number;
+  /** For-sale ones the search had not found: added to the results. */
+  added: number;
+  /** For-sale ones that could not be shown (no map position, or the listings source says under contract). */
+  dropped: number;
+  /** For-sale ones too far from this search's center to belong to it; a search nearer to them shows them. */
+  outOfArea: number;
+  /** Why the list could not be read or refreshed, in words for the owner; null when all is well. */
+  problem: string | null;
+}
+
 export interface SearchResponse {
   params: SearchParams;
   center: LatLng & { label: string };
@@ -137,6 +161,8 @@ export interface SearchResponse {
   /** True when served from the short-lived server cache. */
   cached: boolean;
   fetchedAt: string;
+  /** Present when a realtor's list is set up (REALTOR_LIST_URLS). */
+  realtorList?: RealtorListSummary;
 }
 
 // ---------------------------------------------------------------------------

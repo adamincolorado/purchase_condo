@@ -3,7 +3,7 @@
  * tests assert what was (and was not) requested.
  */
 import type { Page, Route } from "@playwright/test";
-import type { ApiErrorCode } from "../../src/lib/api/contracts";
+import type { ApiErrorCode, RealtorListSummary } from "../../src/lib/api/contracts";
 import {
   FIXTURE_ANALYSES,
   FIXTURE_ANALYSIS_ORDER,
@@ -36,6 +36,8 @@ export interface MockOptions {
   searchError?: MockError;
   /** Listings the mock returns (defaults to the full fixture). */
   listings?: SearchListing[];
+  /** The realtor's list summary /api/search answers with: the fixture's by default, none for `null`. */
+  realtorList?: RealtorListSummary | null;
   /** What /api/safety returns for an area when it is asked to research it again, by area key. */
   refreshedSafety?: Record<string, SafetyAssessment>;
   /** Error returned by the first /api/safety request that asks to research again; later ones succeed. */
@@ -90,7 +92,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       case "search":
         await wait(d.search);
         if (options.searchError) return json(route, errorBody(options.searchError), options.searchError.status);
-        return json(route, { ...FIXTURE_SEARCH, listings });
+        return json(route, { ...FIXTURE_SEARCH, listings, realtorList: options.realtorList === null ? undefined : (options.realtorList ?? FIXTURE_SEARCH.realtorList) });
       case "areas": {
         await wait(d.areas);
         // The page sends the signed listings themselves, not coordinates it typed out.

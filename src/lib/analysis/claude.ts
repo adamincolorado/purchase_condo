@@ -72,7 +72,13 @@ export async function analyzeWithClaude(input: AnalysisInput, deps: AnalyzeDeps 
     // Photos may use what the deadline leaves after the shortest useful model call.
     const photoTimeoutMs =
       deps.deadlineAt === undefined ? undefined : deps.deadlineAt - Date.now() - MIN_MODEL_MS - AFTER_MODEL_MS;
-    const batch = await (deps.loadPhotos ?? preparePhotos)(listing.photos, {
+    // Some sources' download links are short-lived and come separately from the addresses a page shows.
+    const sources = listing.photoSources && listing.photoSources.length === listing.photos.length ? listing.photoSources : null;
+    const shownAs = (downloaded: string): string => {
+      const index = sources ? sources.indexOf(downloaded) : -1;
+      return index >= 0 ? listing.photos[index] : downloaded;
+    };
+    const batch = await (deps.loadPhotos ?? preparePhotos)(sources ?? listing.photos, {
       listingId: listing.id,
       ...(listing.photoLabels && listing.photoLabels.length > 0 ? { labels: listing.photoLabels } : {}),
       ...(photoTimeoutMs === undefined ? {} : { timeoutMs: photoTimeoutMs }),
@@ -152,12 +158,19 @@ export async function analyzeWithClaude(input: AnalysisInput, deps: AnalyzeDeps 
 
     // `message.model` differs from the requested model when a refusal fallback served the request.
     const servedBy = message.model || model;
+    // Kept for a year: the lasting addresses, never the download links.
+    let kept = listing;
+    if (listing.photoSources) {
+      const { photoSources: _shortLived, ...rest } = listing;
+      void _shortLived;
+      kept = rest;
+    }
     return {
       listingId: listing.id,
       fingerprint: input.item.fingerprint,
-      listing,
+      listing: kept,
       result,
-      photoUrls: batch.photos.map((photo) => photo.url),
+      photoUrls: batch.photos.map((photo) => shownAs(photo.url)),
       photosFailed: batch.failed,
       photoLargestEdgePx: largestEdgePx,
       model: servedBy,

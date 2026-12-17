@@ -7,7 +7,7 @@ import { SORT_OPTIONS, type ResultRow, type SortKey } from "../lib/ui/derive";
 import { addressLine, bedsBaths, num, plural, usd } from "../lib/ui/format";
 import { PROPERTY_TYPE_LABELS, RATING_LABELS } from "../lib/ui/theme";
 import { AlertIcon, RetryIcon, SearchIcon, Spinner, StopIcon } from "./icons";
-import { Countdown, EmptyState, ListingPhoto, Meter, Notice, SectionHeading, Tag } from "./ui";
+import { Countdown, EmptyState, ListingPhoto, Meter, Notice, RealtorPickTag, SectionHeading, Tag } from "./ui";
 
 export function ResultsSection({
   state,
@@ -15,6 +15,9 @@ export function ResultsSection({
   ranked,
   sort,
   onSort,
+  realtorOnly,
+  onRealtorOnly,
+  realtorPickCount,
   selectedId,
   onSelect,
   onOpen,
@@ -26,6 +29,11 @@ export function ResultsSection({
   ranked: ResultRow[];
   sort: SortKey;
   onSort: (key: SortKey) => void;
+  /** Show only the realtor's picks among the ranked rows. */
+  realtorOnly: boolean;
+  onRealtorOnly: (on: boolean) => void;
+  /** Realtor picks among the ranked rows, before the toggle narrows them. */
+  realtorPickCount: number;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onOpen: (id: string) => void;
@@ -35,6 +43,8 @@ export function ResultsSection({
   const waiting = derived.keptRows.filter((r) => r.outcome.pending.length > 0);
   const limit = derived.limits.maxAnalysesPerRun;
   const guardVisible = derived.unapproved.length > 0 && (!state.autoOpen || state.autoUsed >= limit);
+  // The toggle stays while it is on, so it can always be turned off again.
+  const showToggle = realtorPickCount > 0 || realtorOnly;
   const autoCapped = state.autoUsed >= limit && state.search.response !== null;
 
   return (
@@ -43,7 +53,7 @@ export function ResultsSection({
         id="results-title"
         aside={
           search.response
-            ? `${plural(ranked.length, "property", "properties")} passed every check${waiting.length ? `, ${waiting.length} still being checked` : ""}`
+            ? `${plural(ranked.length, "property", "properties")}${realtorOnly ? " from your realtor's list" : ""} passed every check${waiting.length ? `, ${waiting.length} still being checked` : ""}`
             : null
         }
       >
@@ -65,7 +75,7 @@ export function ResultsSection({
         </Notice>
       )}
 
-      {(ranked.length > 0 || guardVisible) && (
+      {(ranked.length > 0 || guardVisible || realtorOnly) && (
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <label className="label" htmlFor="sort-select">
@@ -79,6 +89,12 @@ export function ResultsSection({
               ))}
             </select>
           </div>
+          {showToggle && (
+            <label className="flex items-center gap-2 pb-2 text-sm">
+              <input type="checkbox" checked={realtorOnly} onChange={(e) => onRealtorOnly(e.target.checked)} data-testid="realtor-only-toggle" />
+              Realtor picks only ({realtorPickCount})
+            </label>
+          )}
           {guardVisible && (
             <div className="flex flex-wrap items-center gap-3 border border-accent/40 bg-accent-soft px-3 py-2" data-testid="money-guard">
               <p className="max-w-sm text-xs text-ink-soft">
@@ -113,7 +129,13 @@ export function ResultsSection({
           Nothing in the source fits this ZIP, radius, budget and property types. Widen the radius or the price range and search again.
         </EmptyState>
       )}
-      {search.phase === "done" && derived.listings.length > 0 && ranked.length === 0 && waiting.length === 0 && (
+      {search.phase === "done" && realtorOnly && ranked.length === 0 && (
+        <EmptyState title="No realtor picks to show">
+          None of the properties your realtor suggested has passed every check so far. Turn off &ldquo;Realtor picks only&rdquo; to see the others, or look in the
+          removed list below.
+        </EmptyState>
+      )}
+      {search.phase === "done" && !realtorOnly && derived.listings.length > 0 && ranked.length === 0 && waiting.length === 0 && (
         <EmptyState title="Every listing was removed">
           {derived.removedRows.length} {derived.removedRows.length === 1 ? "listing was" : "listings were"} removed by your filters. Loosen a buffer or the
           minimum safety score, or review the removed list below.
@@ -151,6 +173,11 @@ export function ResultsSection({
                     {addressLine(row.item.listing.address)}
                   </button>
                   <span className="num ml-2 text-xs text-muted">{usd(row.item.listing.price)}</span>
+                  {row.item.listing.realtorPick && (
+                    <span className="ml-2 inline-block align-middle">
+                      <RealtorPickTag pick={row.item.listing.realtorPick} />
+                    </span>
+                  )}
                   <span className="block text-xs text-muted">{pendingText(row, state)}</span>
                 </span>
                 {derived.geoMissingIds.includes(row.item.listing.id) && (
@@ -280,6 +307,7 @@ export function ResultCard({
         ) : null}
 
         <div className="relative z-10 mt-2 flex flex-wrap items-center gap-1.5">
+          {listing.realtorPick && <RealtorPickTag pick={listing.realtorPick} />}
           <Tag>{PROPERTY_TYPE_LABELS[listing.propertyType]}</Tag>
           {listing.priceReduction ? <Tag tone="accent">Price cut {usd(listing.priceReduction)}</Tag> : null}
           {(listing.notices ?? []).map((n) => (
@@ -331,8 +359,9 @@ function StatusLine({ row, aiBlocked, actions }: { row: ResultRow; aiBlocked: bo
     case "failed":
       return (
         <>
-          <span className="chip border-safety/40 bg-surface text-ink" role="status">
-            <AlertIcon size={11} className="text-safety" /> {row.job?.message ?? "Analysis failed"}
+          {/* A failure reason can be a full sentence: it wraps inside the card instead of running out of it. */}
+          <span className="chip max-w-full whitespace-normal border-safety/40 bg-surface text-ink" role="status">
+            <AlertIcon size={11} className="shrink-0 text-safety" /> {row.job?.message ?? "Analysis failed"}
           </span>
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => actions.analyzeOne(id)} disabled={aiBlocked}>
             <RetryIcon size={12} /> Retry

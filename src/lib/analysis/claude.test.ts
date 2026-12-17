@@ -455,3 +455,104 @@ describe("analyzeWithClaude: beforeModelCall", () => {
     expect(beforeModelCall).not.toHaveBeenCalled();
   });
 });
+
+describe("analyzeWithClaude: photos that come with short-lived download links", () => {
+  const ADDRESSES = [
+    "/api/realtor-photo?l=0123456789abcdef&p=NOWTEST~1001&m=k1",
+    "/api/realtor-photo?l=0123456789abcdef&p=NOWTEST~1001&m=k2",
+    "/api/realtor-photo?l=0123456789abcdef&p=NOWTEST~1001&m=k3",
+  ];
+  const SOURCES = [
+    "https://photos.example.test/large/1.jpg?sig=aaa",
+    "https://photos.example.test/large/2.jpg?sig=bbb",
+    "https://photos.example.test/large/3.jpg?sig=ccc",
+  ];
+  const sourced = (n: number, edge = 1280): PreparedPhoto => ({ ...photo(n, edge), url: SOURCES[n - 1] });
+
+  function pickInput(overrides: Record<string, unknown> = {}): AnalysisInput {
+    const item = input();
+    item.item.listing = makeListing({
+      id: "onehome:NOWTEST~1001",
+      source: "onehome",
+      photos: ADDRESSES,
+      photoSources: SOURCES,
+      photoCount: 3,
+      ...overrides,
+    });
+    return item;
+  }
+
+  it("downloads from photoSources, not from the addresses", async () => {
+    const { run } = scriptedRunner([answer()]);
+    const loadPhotos = loader(batchOf([sourced(1), sourced(2), sourced(3)]));
+    await analyzeWithClaude(pickInput(), baseDeps(run, loadPhotos));
+    expect(loadPhotos).toHaveBeenCalledTimes(1);
+    const [urls, options] = loadPhotos.mock.calls[0] as unknown as [string[], { listingId: string }];
+    expect(urls).toEqual(SOURCES);
+    expect(options.listingId).toBe("onehome:NOWTEST~1001");
+  });
+
+  it("records the addresses of the photos that were sent, in the order they were sent", async () => {
+    const { run } = scriptedRunner([answer()]);
+    // The second photo failed to download.
+    const result = await analyzeWithClaude(pickInput(), baseDeps(run, loader(batchOf([sourced(1), sourced(3)], 3))));
+    expect(result.photoUrls).toEqual([ADDRESSES[0], ADDRESSES[2]]);
+    expect(result.photosFailed).toBe(1);
+    expect(JSON.stringify(result)).not.toContain("sig=");
+  });
+
+  it("keeps a downloaded url that is not one of the sources as it is", async () => {
+    const { run } = scriptedRunner([answer()]);
+    const stray: PreparedPhoto = { ...photo(7), url: "https://photos.example.test/other.jpg" };
+    const result = await analyzeWithClaude(pickInput(), baseDeps(run, loader(batchOf([sourced(2), stray], 2))));
+    expect(result.photoUrls).toEqual([ADDRESSES[1], "https://photos.example.test/other.jpg"]);
+  });
+
+  it("stores a listing without photoSources, and leaves the one it was given untouched", async () => {
+    const { run } = scriptedRunner([answer()]);
+    const item = pickInput();
+    const before = JSON.stringify(item.item.listing);
+    const result = await analyzeWithClaude(item, baseDeps(run, loader(batchOf([sourced(1)], 1))));
+    expect(result.listing).not.toHaveProperty("photoSources");
+    expect(result.listing).toEqual({ ...item.item.listing, photoSources: undefined });
+    expect(result.listing.photos).toEqual(ADDRESSES);
+    expect(item.item.listing.photoSources).toEqual(SOURCES);
+    expect(JSON.stringify(item.item.listing)).toBe(before);
+  });
+
+  it("passes the photo labels along with the sources", async () => {
+    const { run } = scriptedRunner([answer()]);
+    const loadPhotos = loader(batchOf([sourced(1)], 1));
+    await analyzeWithClaude(pickInput({ photoLabels: ["kitchen", null, "bathroom"] }), baseDeps(run, loadPhotos));
+    const [, options] = loadPhotos.mock.calls[0] as unknown as [string[], { labels?: (string | null)[] }];
+    expect(options.labels).toEqual(["kitchen", null, "bathroom"]);
+  });
+
+  it.each([
+    ["fewer", SOURCES.slice(0, 2)],
+    ["more", [...SOURCES, "https://photos.example.test/large/4.jpg?sig=ddd"]],
+    ["no", []],
+  ])("ignores %s photoSources than photos: downloads the addresses and still stores no photoSources", async (_name, sources) => {
+    const { run } = scriptedRunner([answer()]);
+    const loadPhotos = loader(batchOf([{ ...photo(1), url: ADDRESSES[0] }], 1));
+    const result = await analyzeWithClaude(pickInput({ photoSources: sources }), baseDeps(run, loadPhotos));
+    expect((loadPhotos.mock.calls[0] as unknown as [string[]])[0]).toEqual(ADDRESSES);
+    expect(result.photoUrls).toEqual([ADDRESSES[0]]);
+    expect(result.listing).not.toHaveProperty("photoSources");
+  });
+
+  it("downloads from photos as before when there are no photoSources", async () => {
+    const { run } = scriptedRunner([answer()]);
+    const loadPhotos = loader(batchOf([photo(1)], 1));
+    const item = input();
+    const result = await analyzeWithClaude(item, baseDeps(run, loadPhotos));
+    expect((loadPhotos.mock.calls[0] as unknown as [string[]])[0]).toEqual(item.item.listing.photos);
+    expect(result.listing).toBe(item.item.listing);
+  });
+
+  it("does not show the download links to the model", async () => {
+    const { run, calls } = scriptedRunner([answer()]);
+    await analyzeWithClaude(pickInput(), baseDeps(run, loader(batchOf([sourced(1), sourced(2)]))));
+    expect(JSON.stringify(calls[0].messages)).not.toContain("sig=");
+  });
+});

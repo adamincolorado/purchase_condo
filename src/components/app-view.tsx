@@ -11,6 +11,7 @@ import { Funnel } from "./funnel";
 import { Banners, Header } from "./header";
 import { MapPanel } from "./map-panel";
 import { PropertyDetail } from "./property-detail";
+import { RealtorListNote } from "./realtor-list-note";
 import { RemovedList } from "./removed-list";
 import { ResultsSection } from "./results";
 import { SearchForm } from "./search-form";
@@ -18,11 +19,14 @@ import { SearchForm } from "./search-form";
 /** The whole page, driven by pipeline state. Pure of network: the preview renders it from fixtures. */
 export function AppView({ state, derived, actions }: { state: PipelineState; derived: Derived; actions: PipelineActions }) {
   const [sort, setSort] = useState<SortKey>("deal");
+  const [realtorOnly, setRealtorOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
 
   const eligibleRows = useMemo(() => derived.keptRows.filter((r) => r.outcome.pending.length === 0), [derived.keptRows]);
-  const ranked = useMemo(() => sortRows(eligibleRows, sort), [eligibleRows, sort]);
+  const sorted = useMemo(() => sortRows(eligibleRows, sort), [eligibleRows, sort]);
+  const realtorPickCount = useMemo(() => sorted.filter((r) => r.item.listing.realtorPick).length, [sorted]);
+  const ranked = useMemo(() => (realtorOnly ? sorted.filter((r) => r.item.listing.realtorPick) : sorted), [sorted, realtorOnly]);
   const detailRow = detailId ? (derived.rows.find((r) => r.item.listing.id === detailId) ?? null) : null;
   const response = state.search.response;
   const statusData = state.status.data;
@@ -73,6 +77,8 @@ export function AppView({ state, derived, actions }: { state: PipelineState; der
         <main id="main" className="min-w-0 space-y-6">
           <Funnel state={state} derived={derived} actions={actions} />
 
+          {response?.realtorList && <RealtorListNote list={response.realtorList} />}
+
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.72fr)]">
             {response && (
               <MapPanel
@@ -93,6 +99,9 @@ export function AppView({ state, derived, actions }: { state: PipelineState; der
               ranked={ranked}
               sort={sort}
               onSort={setSort}
+              realtorOnly={realtorOnly}
+              onRealtorOnly={setRealtorOnly}
+              realtorPickCount={realtorPickCount}
               selectedId={selectedId}
               onSelect={setSelectedId}
               onOpen={open}

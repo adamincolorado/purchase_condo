@@ -115,8 +115,14 @@ export function sortRows(rows: readonly ResultRow[], key: SortKey): ResultRow[] 
   return out;
 }
 
-/** Order for the analysis queue: cheapest price-per-sqft percentile first. */
+/**
+ * Order for the analysis queue, which is capped per run because each analysis
+ * costs money: the realtor's picks first, then within each group the cheapest
+ * price-per-sqft percentile first.
+ */
 export function byAnalysisPriority(a: SearchListing, b: SearchListing): number {
+  const picks = Number(!!b.listing.realtorPick) - Number(!!a.listing.realtorPick);
+  if (picks) return picks;
   const pa = a.market.pricePerSqftPercentile;
   const pb = b.market.pricePerSqftPercentile;
   return nullsLast(pa, pb, 1) || a.listing.price - b.listing.price || a.listing.id.localeCompare(b.listing.id);

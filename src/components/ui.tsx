@@ -2,10 +2,13 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { photoUrlCandidates, type PhotoSize } from "../lib/listings/photo-urls";
+import { isPickPhotoAddress } from "../lib/listings/realtor-list/photo-address";
 import { elapsed } from "../lib/ui/format";
 import { scoreTone, STAGE_META, type ReasonStage } from "../lib/ui/theme";
 import type { ExclusionReason } from "../lib/types";
-import { ImageIcon } from "./icons";
+import { REALTOR_PICK_LABEL, realtorPickTitle } from "../lib/ui/realtor-list";
+import type { RealtorPick } from "../lib/types";
+import { CheckIcon, ImageIcon } from "./icons";
 
 /** Compact labelled meter. The number is always visible. */
 export function Meter({
@@ -59,13 +62,24 @@ export function StageChip({ stage, children }: { stage: ReasonStage; children?: 
   );
 }
 
+/** Marks a property the buyer's realtor put on the list they shared. The words carry the meaning, the colour only helps. */
+export function RealtorPickTag({ pick }: { pick: RealtorPick }) {
+  return (
+    <Tag tone="pick" title={realtorPickTitle(pick)} testId="realtor-pick-tag">
+      <CheckIcon size={11} /> {REALTOR_PICK_LABEL}
+    </Tag>
+  );
+}
+
 export function ReasonChip({ reason }: { reason: ExclusionReason }) {
   return <StageChip stage={reason.stage} />;
 }
 
-export function Tag({ children, tone = "neutral", title }: { children: ReactNode; tone?: "neutral" | "accent" | "warn" | "dark"; title?: string }) {
+export function Tag({ children, tone = "neutral", title, testId }: { children: ReactNode; tone?: "neutral" | "accent" | "warn" | "dark" | "pick"; title?: string; testId?: string }) {
   const cls =
-    tone === "accent"
+    tone === "pick"
+      ? "border-accent bg-accent text-paper"
+      : tone === "accent"
       ? "border-accent/40 bg-accent-soft text-accent-strong"
       : tone === "warn"
         ? "border-highway/40 bg-highway-soft text-highway"
@@ -73,7 +87,7 @@ export function Tag({ children, tone = "neutral", title }: { children: ReactNode
           ? "border-ink bg-ink text-paper"
           : "border-rule-strong bg-paper-deep text-ink-soft";
   return (
-    <span className={`chip ${cls}`} title={title}>
+    <span className={`chip ${cls}`} title={title} data-testid={testId}>
       {children}
     </span>
   );
@@ -118,6 +132,8 @@ export function ListingPhoto({
       loading={priority ? "eager" : "lazy"}
       decoding="async"
       className={`bg-paper-deep object-cover ${className}`}
+      // A photo from the realtor's list arrives by redirect; the photo server has no need to learn which page asked.
+      referrerPolicy={isPickPhotoAddress(src) ? "no-referrer" : undefined}
       onError={() => setState((s) => ({ ...s, index: s.index + 1 }))}
     />
   );

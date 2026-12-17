@@ -135,12 +135,17 @@ describe("demo pipeline through the route handlers", () => {
     expect(Array.isArray(body.warnings)).toBe(true);
     const ids = body.listings.map((item) => item.listing.id);
     expect(new Set(ids).size).toBe(ids.length);
+    // The demo realtor's list adds one property from above the budget; every other result obeys the search.
+    const addedForRealtor = body.listings.filter((item) => item.listing.price > DEFAULT_SEARCH.maxPrice);
+    expect(addedForRealtor.map((item) => item.listing.id)).toEqual(["sample:glenhaven-pointe-402"]);
+    expect(addedForRealtor[0].listing.realtorPick).toBeDefined();
+    expect(body.realtorList).toMatchObject({ forSale: 3, matched: 2, added: 1, sold: 2, offMarket: 1, problem: null });
     for (const item of body.listings) {
       expect(item.sig.length).toBeGreaterThan(10);
       expect(hasValidSignature(SIG.listing, item)).toBe(true);
       expect(item.listing.source).toBe("sample");
       expect(item.listing.price).toBeGreaterThanOrEqual(DEFAULT_SEARCH.minPrice);
-      expect(item.listing.price).toBeLessThanOrEqual(DEFAULT_SEARCH.maxPrice);
+      if (!addedForRealtor.includes(item)) expect(item.listing.price).toBeLessThanOrEqual(DEFAULT_SEARCH.maxPrice);
       expect(item.listing.distanceMiles).toBeLessThanOrEqual(DEFAULT_SEARCH.radiusMiles + 0.001);
       expect(typeof item.fingerprint).toBe("string");
       expect(item.fingerprint.length).toBeGreaterThan(0);

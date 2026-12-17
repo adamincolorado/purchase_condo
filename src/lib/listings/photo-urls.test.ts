@@ -44,4 +44,27 @@ describe("photoUrlCandidates", () => {
     expect(photoUrlCandidates("https://notrdcpix.com/xl-m1s.jpg", "thumb")).toEqual(["https://notrdcpix.com/xl-m1s.jpg"]);
     expect(photoUrlCandidates("", "thumb")).toEqual([""]);
   });
+
+  describe("for a photo address of this app", () => {
+    const ADDRESS = "/api/realtor-photo?l=0123456789abcdef&p=NOWTEST~1001&m=%231";
+
+    it("asks for the size as a parameter and offers nothing else", () => {
+      expect(photoUrlCandidates(ADDRESS, "thumb")).toEqual([`${ADDRESS}&s=thumb`]);
+      expect(photoUrlCandidates(ADDRESS, "large")).toEqual([`${ADDRESS}&s=large`]);
+    });
+
+    it("replaces a size the address already carries instead of adding a second one", () => {
+      expect(photoUrlCandidates(`${ADDRESS}&s=thumb`, "large")).toEqual([`${ADDRESS}&s=large`]);
+      expect(photoUrlCandidates(`${ADDRESS}&s=large`, "thumb")).toEqual([`${ADDRESS}&s=thumb`]);
+      expect(photoUrlCandidates(`${ADDRESS}&s=large`, "large")).toEqual([`${ADDRESS}&s=large`]);
+    });
+
+    it("does not treat an address on another path as a photo address", () => {
+      expect(photoUrlCandidates("/api/realtor-photos?l=1", "large")).toEqual(["/api/realtor-photos?l=1"]);
+      expect(photoUrlCandidates("/api/realtor-photo", "large")).toEqual(["/api/realtor-photo"]);
+      expect(photoUrlCandidates("https://photos.example.test/api/realtor-photo?l=1", "large")).toEqual([
+        "https://photos.example.test/api/realtor-photo?l=1",
+      ]);
+    });
+  });
 });

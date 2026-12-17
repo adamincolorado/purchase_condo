@@ -7,7 +7,7 @@ Defaults: ZIP 44077, 10 miles, $150,000 to $250,000. All three can be changed in
 Two things to know before you start:
 
 - It runs in demo mode with no keys at all, on fictional listings. Try that first.
-- The listings search has been run against the live API (December 2026). The Claude calls and the photo downloads have not been run for real from where this was built. Read "What has and has not been verified" before you rely on a first real run.
+- The listings search, the photo downloads and the reading of a realtor's list have been run against the live services (December 2026), from the machine this was built on. The Claude calls have not been run for real, and nothing but the page itself has been checked from Vercel. Read "What has and has not been verified" before you rely on a first real run.
 
 ## What it does
 
@@ -21,6 +21,8 @@ The browser drives the pipeline one stage at a time, so you can watch listings d
 6. **AI analysis.** For each property that passed, Claude Opus rates how good a deal it is, reviews the photos for condition, and lists strengths and weaknesses for the location, the property (building and association), and the unit. Each property is analyzed once and the result is stored.
 
 Sliders and checkboxes for the filters re-filter instantly in the browser. Removed listings stay visible in a separate list with the reason for each removal.
+
+**Your realtor's list (optional).** If your realtor shares a list of properties with you on OneHome, the app can read it too. The properties on it that are still for sale are marked "Realtor pick", go through the same checks, and are analyzed first. A property the search found as well is shown once, not twice. Entries that have sold or gone under contract are left out. See "Your realtor's list".
 
 ## Try it in two minutes (demo mode)
 
@@ -59,6 +61,30 @@ Why `APP_PASSWORD` matters: on the Hobby plan the production deployment is a pub
 
 Function duration: the safety research and analysis routes may run for up to 300 seconds, and the search, areas and geo routes for up to 120. As far as could be checked from here (Vercel's documentation pages could not be opened directly), 300 seconds is available on the Hobby plan when Fluid Compute is on, which is the default for projects created since April 2025. If a deployment reports that the duration is not allowed, or requests are cut off early, turn on Fluid Compute in the project's settings. Each route also keeps its own deadline a little inside that limit, so a slow model call ends with a message instead of a dropped connection.
 
+## Your realtor's list (optional)
+
+Many realtors share a list of properties with a buyer through OneHome. The link in their email starts with `https://portal.onehome.com/` and carries a long `token`. The app can read that list and fold it into every search.
+
+To set it up, put the whole link from the email into the `REALTOR_LIST_URLS` environment variable in Vercel (Project Settings > Environment Variables) and redeploy. For several lists, separate the links with a space or a comma. The link is personal: it opens the portal as you, with no password. Treat it like one and keep it out of everything but that variable.
+
+What happens then:
+
+- **Only what is still for sale is used.** Realtors' lists keep properties that have since sold or gone under contract. Those are left out, and a note under the funnel counts them, for example "Left out: 45 sold, 10 under contract or off the market".
+- **Nothing is shown twice.** When the search found the same property (same house number, street, unit and ZIP code, however it is spelled: "12 Harbor Avenue Unit 4" and "12 Harbor Ave Apt 4" are one property, and other units in that building are not), you see it once, with the search's own data and photos, marked "Realtor pick".
+- **Properties only the list has are added.** A pick is shown even when it is outside your radius, budget or property types, as long as it is within 50 miles of the search's center: your realtor chose it on purpose. If the listings source says a pick is under contract, it is left out.
+- **Picks are treated like every other listing.** They go through the safety, road and rail checks and can be removed by them (they keep their mark in the removed list). They are analyzed first, so they are done before the automatic run reaches its limit. The AI is not told that a property is a realtor pick. "Realtor picks only" above the results hides everything else.
+- **The list is read again every two days.** A search reads it from the portal when the stored copy is older than `REALTOR_LIST_REFRESH_HOURS` (default 48; lower it to pick up changes sooner). In between, searches use the stored copy, so this needs the Redis store on Vercel. If the portal cannot be read, the last copy is used for up to 14 days and the page says why.
+- **Photos.** The portal signs its photo links and they stop working after 30 minutes, so they cannot be stored with a listing. For a property that only the list has, the app asks the portal for fresh links when its photos are looked at or analyzed, and remembers them for at most 25 minutes.
+
+What to know before you turn it on:
+
+- Each read signs in to the portal with your link, the same way opening the link in a browser does: once for the list every two days, and again when photos of a list-only property are needed. The app only reads. It does not like or dismiss properties, sends no messages, and does not report properties as viewed (the portal's own pages do that with separate requests, which the app never makes). What the portal records about the reads themselves cannot be seen from here.
+- OneHome's terms of use may not allow automated access. This is a personal tool reading your own list a few times a week; it names itself honestly (`HTTP_USER_AGENT`) and does not try to get around the portal's bot protection. Whether that is acceptable is for you to judge. If the portal turns the app away, the page says so and the search carries on without the list.
+- A link can stop working, for example when your realtor shares the list again. The page then says the portal did not accept the link; put the new one in `REALTOR_LIST_URLS` and redeploy.
+- What is kept from the list: the public facts of the for-sale properties (address, price, size, fees, description, and which photos exist). The link, your e-mail address and the session the portal issues are never stored or logged.
+- This was built against one list from one MLS (northern Ohio). Other MLSs fill the same fields differently, so a list from elsewhere may need small fixes; a list the app cannot make sense of is not used, and the page says so.
+- In demo mode a real list is not read; the demo shows a fictional one.
+
 ## Environment variables
 
 Set these in Vercel, or in `.env.local` for local use. `.env.example` lists them all. Invalid values fall back to the default; numbers outside the allowed range are clamped to it.
@@ -74,6 +100,8 @@ Set these in Vercel, or in `.env.local` for local use. `.env.example` lists them
 | `APP_SECRET` | No | derived from your other secrets | Key for signing data passed between browser and server. Set it to a long random string if you want searches to survive rotating an API key. |
 | `LISTINGS_PROVIDER` | No | `realtor` if `RAPIDAPI_KEY` is set, else `sample` | `realtor` or `sample`. `realtor` without a key shows a setup warning and searches fail. |
 | `LISTINGS_SOLD_COMPS` | No | on | Set to `0` to skip the extra request for recently sold comparables. |
+| `REALTOR_LIST_URLS` | No | none | The link to the list your realtor shares with you on OneHome; several separated by a space or a comma. Personal: treat it like a password. See "Your realtor's list". |
+| `REALTOR_LIST_REFRESH_HOURS` | No | 48 (1 to 336) | How old the stored copy of the realtor's list may get before a search reads it from the portal again. |
 | `ANALYSIS_MODEL` | No | `claude-opus-5-5` | Model for property analysis. |
 | `ANALYSIS_EFFORT` | No | `high` | `low`, `medium`, `high`, `xhigh` or `max`. Higher is slower and costs more; if analyses run out of time, try `medium`. |
 | `SAFETY_MODEL` | No | same as `ANALYSIS_MODEL` | Model for the safety research. |
@@ -88,7 +116,7 @@ Set these in Vercel, or in `.env.local` for local use. `.env.example` lists them
 | `SAFETY_CACHE_DAYS` | No | 180 (1 to 730) | How long a researched safety score is kept. An area the research could not score is kept for at most 30 days, and research that failed outright for 6 hours, before it is tried again. |
 | `GEO_SOURCE` | No | `auto` | `auto`: bundled map data, with live Overpass lookups for listings outside it. `bundled`: never go online (listings outside the area are not checked). `overpass`: always live. |
 | `OVERPASS_URLS` | No | three public Overpass servers | Comma-separated `https` Overpass endpoints. |
-| `HTTP_USER_AGENT` | No | `condo-scout/1.0 (personal home-search tool)` | Identifier sent to the Census and Overpass services. |
+| `HTTP_USER_AGENT` | No | `condo-scout/1.0 (personal home-search tool)` | Identifier sent to the Census and Overpass services, the photo servers and the realtor's portal. |
 | `STORE_DIR` | No | `.data/cache` | Local cache folder when no Redis is configured. Ignored on Vercel. |
 | `STORE` | No | unset | Set to `memory` to disable the local file cache. |
 
@@ -179,12 +207,16 @@ Checked against the live services while building (December 2026):
 - RapidAPI's answer for a key whose account is not subscribed to the API, which the app reports as a setup problem.
 - A deployment on Vercel served the page and reported its own setup state.
 - Downloading listing photos from the listing site's image server, through the app's own loader: for one real listing it chose 24 of the 31 photos and fetched all 24 in under three seconds, each 1024 by 682 pixels. The address the API hands out for a photo is a 120 by 80 thumbnail; the larger renditions the app asks for instead (`...od.jpg` for the analysis and the gallery, `...od-w480_h360.jpg` for the cards) were all served.
+- A realtor's list on OneHome, through the app's own code: a real shared list of 65 properties was read in about three seconds and reduced to the 10 still for sale, leaving out 45 sold and 10 under contract. Merged with the live default search, all 10 were recognized as properties the search had found too and marked, with nothing shown twice (35 results with and without the list), including one unit in a building where the search also returned three other units. With the radius cut to 1 mile, the 6 that the listings source still returned were shown from its data and the other 4 were added from the list alone.
+- Photos of properties only the list has, in a browser against a local production build: the cards and the gallery showed them through the app's photo route (296 by 196 on the cards, 1087 by 723 full size), and the app's photo loader downloaded 5 of 5 full-size photos of one such property the way an analysis would.
 
 Not exercised for real:
 
 - The Claude API calls: web search research, structured output, photo analysis, and the fallback to another model when a request is declined.
 - Downloading listing photos from a Vercel function. The downloads were checked from the machine this was built on, not from Vercel's network, and an image server can treat the two differently. If it turns a deployment away, analyses fail with "None of this listing's photos could be downloaded" and nothing is charged. "About this analysis" on a property shows the size of the largest photo the model saw.
 - On Vercel: the Upstash Redis integration and the 300-second function limit.
+- Reading the realtor's list and its photos from a Vercel function. The portal sits behind a bot-protection service, which accepted the app's requests from the machine this was built on and may treat Vercel's addresses differently. If it turns a deployment away, the page says "The realtor's portal (OneHome) turned this app's request away" and searches carry on without the list.
+- An analysis of a property that only the realtor's list has (it needs the Claude API), and how long a realtor's link stays valid.
 - Listing types other than condos (every row the live search returned was a condo), listings with a 55+ restriction, foreclosures and new construction: the flags are read as the API documents them but none appeared in the live responses.
 
 The code is defensive and unit-tested against fixtures shaped like the live responses, and demo mode runs the whole pipeline end to end in a browser. Even so, the first real analyses may need small fixes.
@@ -206,13 +238,18 @@ Each check prints what the service returned, so a failure shows whether the serv
 When something does not work:
 
 1. Read the warnings and error messages in the page. They say which stage failed and usually what to do.
-2. Check the function logs on Vercel (Project > Logs). Log lines are prefixed by the part that wrote them: `[listings:realtor]` (listings API, including a note when a response has an unexpected shape), `[safety]`, `[photos]`, `[ai]`, `[geo]`, `[store]`, and `[api:<route>]` (for example `[api:analyze]`).
+2. Check the function logs on Vercel (Project > Logs). Log lines are prefixed by the part that wrote them: `[listings:realtor]` (listings API, including a note when a response has an unexpected shape), `[listings:onehome]` (the realtor's list and its photos), `[safety]`, `[photos]`, `[ai]`, `[geo]`, `[store]`, and `[api:<route>]` (for example `[api:analyze]`).
 3. Common causes:
    - "AI analysis is unavailable ... this deployment has nowhere to save results", although the Redis store shows as available in Vercel: the running deployment was built before the store was connected, or the store is not connected to this project. Open the store in Vercel, check that this project is listed under its projects (connect it if not), then redeploy from the Deployments tab. Afterwards the page header reads `CACHE redis persistent`.
    - No listings in a real search: the RapidAPI plan is not subscribed or out of requests, or the response format differs from what the parser expects (look for `[listings:realtor]` lines).
    - "RapidAPI says this account is not subscribed to the API at ...": RapidAPI found no subscription to that API for the account behind the key. Open the API the message names on RapidAPI and subscribe on its Pricing tab (the free Basic plan is enough). A key copied from a different RapidAPI account gets the same answer.
    - "The listings source refused the API key": the key is wrong or was revoked. Copy it again from the API's page on RapidAPI.
    - "The API at ... has no /properties/v3/list endpoint": `RAPIDAPI_HOST` names a different kind of API (a Zillow-based one, for example). Use a "Realty in US" listing.
+   - "The realtor's portal (OneHome) did not accept the link in REALTOR_LIST_URLS": the link has stopped working, usually because the list was shared again. Ask your realtor for a new link, put it in `REALTOR_LIST_URLS` and redeploy. Until then the copy read earlier is used, for up to 14 days.
+   - "The realtor's portal (OneHome) turned this app's request away": the portal's bot protection refused the request. There is nothing to configure; searches work without the list, and the app asks again after an hour.
+   - "The realtor's portal (OneHome) answered in a form this app does not understand" or "...without saying which properties are still for sale": the portal has changed, or the list comes from an MLS that fills its fields differently. The `[listings:onehome]` log lines say which step failed and which fields came back.
+   - "REALTOR_LIST_URLS has 1 entry that is not a OneHome list link": paste the whole link from the email, including the part after `token=`.
+   - A realtor pick shows a grey placeholder instead of photos: its photo links come from the portal on demand, and the portal did not answer. The app waits three minutes before asking again; reload the page after that. An analysis started meanwhile fails with "None of this listing's photos could be downloaded" and is not charged.
    - Areas fall back to the postal city name: the Census lookup failed or was too slow, so the area may be wider than the real municipality. Safety research then runs for the postal city, and again for the real municipality once a later search resolves it, so a Census outage can cost a few extra research runs. If you see this warning and want to avoid that, press Stop and search again in a few minutes.
    - Highway or rail checks stay pending outside the bundled map area: the Overpass servers did not answer. Try again in a few minutes.
    - "Not configured" or key errors: `ANTHROPIC_API_KEY` is missing or may not use the configured model.
@@ -263,11 +300,13 @@ Arguments: `--center lat,lng` (default: ZIP 44077), `--radius-miles` (default 30
 - `src/lib/config.ts`: every setting and its limits.
 - `src/lib/pipeline/filters.ts`, `src/lib/defaults.ts`: filter rules and defaults.
 - `src/lib/safety/`, `src/lib/areas/`, `src/lib/geo/`, `src/lib/analysis/`, `src/lib/listings/`: one folder per stage.
+- `src/lib/listings/realtor-list/`: the realtor's list (reading the portal, deciding what is still for sale, recognizing the same property under two spellings, merging into a search, fresh photo links); `src/app/api/realtor-photo/`: the address a list-only property's photos are shown from.
 - `src/app/api/`: the routes the browser calls; `src/lib/auth.ts` and `src/proxy.ts`: the password gate.
 
 ## Data sources and limits
 
 - **Listings:** the "Realty in US" API on RapidAPI, an unofficial wrapper around Realtor.com data. Check RapidAPI's and the listing source's terms for your use. Listing data can be wrong or stale; confirm details with the agent. The value estimate shown for a property is the listing site's automated figure (the middle one when it quotes several providers, with the widest range), not an appraisal. Flood and noise ratings are passed along as the listing site gives them.
+- **Realtor's list:** read from the OneHome portal with the link your realtor sent you; the records are the MLS's own. Check the portal's terms for your use (see "Your realtor's list"). A list says what was for sale when it was last read, up to two days ago: a pick can have gone under contract since.
 - **Municipalities:** US Census Bureau geocoder.
 - **Crime figures:** gathered by Claude from the web (FBI, state programs, local police and sheriffs; modeled estimate sites only as a last resort and marked as such). They are not audited and can be wrong or out of date.
 - **Roads and rail:** OpenStreetMap contributors (ODbL), delivered via Overture Maps; the live fallback queries OpenStreetMap through Overpass. Attribution is shown in the app. Maps can lack a road or mislabel a rail line.

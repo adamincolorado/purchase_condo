@@ -177,6 +177,16 @@ describe("displayListing", () => {
     expect(out.daysOnMarket).toBeNull();
   });
 
+  it("takes the realtor pick from the search copy only, never from the analyzed copy", () => {
+    const pick = { list: "Spring condos", mlsNumber: "5123456" };
+    // Flagged in the search, not in the copy saved with the analysis: shown.
+    expect(displayListing(bare({ realtorPick: pick }), analysisOf({ ...rich, realtorPick: undefined })).realtorPick).toEqual(pick);
+    // Flagged only in the saved copy (the realtor has since taken it off the list): not shown.
+    expect(displayListing(bare(), analysisOf({ ...rich, realtorPick: pick })).realtorPick).toBeUndefined();
+    // Both: the search's own values.
+    expect(displayListing(bare({ realtorPick: pick }), analysisOf({ ...rich, realtorPick: { list: "Old list", mlsNumber: "1" } })).realtorPick).toEqual(pick);
+  });
+
   it("does not mutate its inputs", () => {
     const s = bare({ features: ["pool"] });
     const a = structuredClone(rich);
